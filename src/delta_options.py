@@ -8,25 +8,36 @@ class DeltaOptionsAnalyzer:
         self.base_url = DeltaConfig.BASE_URL
 
     def get_gamma_walls(self, underlying="BTC"):
+        """
+        Fetches Option Chain to find Gamma Walls.
+        """
         try:
-            # 1. Fetch Products
+            # [FIX] Explicitly request Option contracts to avoid pagination limits
+            params = {
+                "contract_types": "call_options,put_options",
+                "state": "operational"
+            }
             url = f"{self.base_url}/v2/products"
-            response = requests.get(url)
+            response = requests.get(url, params=params)
+
+            if response.status_code != 200:
+                return None
+
             products = response.json().get('result', [])
 
-            # Filter for active options
-            # Note: Delta options usually have symbol like "C-BTC-30000-150923"
-            options = [
-                p for p in products
-                if p['contract_type'] in ['call_options', 'put_options']
-                   and p['underlying_asset_symbol'] == underlying
-                   and p['state'] == 'operational'
-            ]
+            # Filter for the specific underlying (e.g., "BTC")
+            options = []
+            for p in products:
+                # Delta API nests symbol inside 'underlying_asset'
+                u_asset = p.get('underlying_asset', {}).get('symbol')
+                if u_asset == underlying:
+                    options.append(p)
 
             if not options:
                 return None
 
-            # 2. Fetch Ticker Data (for Open Interest)
+            # 2. Fetch Open Interest (Ticker Data)
+            # We fetch ALL tickers to map them to the options
             ticker_url = f"{self.base_url}/v2/tickers"
             t_response = requests.get(ticker_url)
             if t_response.status_code != 200:
@@ -40,7 +51,8 @@ class DeltaOptionsAnalyzer:
                 if sym in all_tickers:
                     strike = float(opt['strike_price'])
                     oi = float(all_tickers[sym].get('open_interest', 0))
-                    o_type = 'CE' if opt['contract_type'] == 'call_options' else 'PE'
+                    # Contract type is 'call_options' or 'put_options'
+                    o_type = 'CE' if 'call' in opt['contract_type'] else 'PE'
 
                     chain_data.append({
                         'strike': strike,
@@ -51,7 +63,7 @@ class DeltaOptionsAnalyzer:
             df = pd.DataFrame(chain_data)
             if df.empty: return None
 
-            # 3. Calculate Walls
+            # 3. Calculate Walls (Max OI)
             calls = df[df['type'] == 'CE']
             puts = df[df['type'] == 'PE']
 
@@ -61,5 +73,5 @@ class DeltaOptionsAnalyzer:
             return {'call_wall': call_wall, 'put_wall': put_wall}
 
         except Exception as e:
-            print(f"Options Error: {e}")
+            # print(f"Options Error: {e}")
             return None
