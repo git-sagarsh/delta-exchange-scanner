@@ -1,7 +1,6 @@
 import requests
 import pandas as pd
 import time
-from datetime import datetime, timedelta
 from src.config_crypto import DeltaConfig
 
 
@@ -16,10 +15,8 @@ class DeltaDataFetcher:
     def get_historical_data(self, symbol, resolution="1h", candles=100):
         """
         Fetches OHLCV from Delta Exchange.
-        Endpoint: /v2/history/candles
         """
         end_time = int(time.time())
-        # Approx calculation for start time (resolution in minutes * candles * 60)
         res_map = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440}
         minutes = res_map.get(resolution, 60)
         start_time = end_time - (minutes * 60 * candles)
@@ -34,15 +31,22 @@ class DeltaDataFetcher:
         try:
             url = f"{self.base_url}/v2/history/candles"
             response = requests.get(url, params=params, headers=self.headers)
+
+            # [DEBUG] Print raw response if status is bad
+            if response.status_code != 200:
+                print(f"⚠️ API Error {symbol}: {response.status_code} - {response.text}")
+                return pd.DataFrame()
+
             data = response.json()
 
             if not data.get("success") or not data.get("result"):
+                # [DEBUG] Print why it failed (e.g. Invalid Symbol)
+                print(f"⚠️ No Data for {symbol}: {data}")
                 return pd.DataFrame()
 
-            # Delta returns: [timestamp, open, high, low, close, volume]
             df = pd.DataFrame(data['result'], columns=['ts', 'open', 'high', 'low', 'close', 'volume'])
 
-            # Clean Types
+            # Convert types
             cols = ['open', 'high', 'low', 'close', 'volume']
             df[cols] = df[cols].apply(pd.to_numeric)
 
@@ -54,11 +58,10 @@ class DeltaDataFetcher:
             return df
 
         except Exception as e:
-            print(f"Error fetching {symbol}: {e}")
+            print(f"❌ Exception fetching {symbol}: {e}")
             return pd.DataFrame()
 
     def get_ticker_info(self, symbol):
-        """Get 24hr stats for quick volume checks"""
         try:
             url = f"{self.base_url}/v2/tickers"
             response = requests.get(url, headers=self.headers)

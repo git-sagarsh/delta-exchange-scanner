@@ -7,7 +7,6 @@ class HurstResult(BaseModel):
     @field_validator('value')
     @classmethod
     def validate_range(cls, v: float) -> float:
-        # Clamps the value between 0 and 1 to prevent math outliers
         return round(max(0.0, min(1.0, v)), 3)
 
     @classmethod
