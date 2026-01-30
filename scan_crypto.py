@@ -1,4 +1,3 @@
-import pandas as pd
 import time
 import argparse
 from datetime import datetime
@@ -9,20 +8,20 @@ from src.indicators import (
     calculate_candle_pressure, detect_fair_value_gaps, detect_liquidity_sweep,
     calculate_vwap_metrics, check_ohl_drive
 )
-from src.utils import Colors
+from src.utils import Colors, ConsoleUI
 
 # ==============================================================================
 # CONFIGURATION
 # ==============================================================================
-RISK_REWARD_TARGET = 2.0
+RISK_REWARD_TARGET = 2.5
 ATR_SL_MULTIPLIER = 1.5
 KELLY_FRACTION = 0.25
-MAX_RISK_PER_TRADE = 6.0
+MAX_RISK_PER_TRADE = 5.0
 DEFAULT_WIN_RATE = 0.45
 
 
 def parse_arguments():
-    parser = argparse.ArgumentParser(description='Delta Institutional Scanner')
+    parser = argparse.ArgumentParser(description='Delta 4-Level Fractal Scanner')
     parser.add_argument('--time', type=str, help='Backtest Time: "YYYY-MM-DD HH:MM"', default=None)
     return parser.parse_args()
 
@@ -34,37 +33,33 @@ def get_trend_state(df):
     return 1 if price > ema20 else -1
 
 
-def calculate_quality_score(z_score, hurst, adx, align_score, pressure, inst_context, signal_type):
+def calculate_quality_score(metrics, align_score, context, signal_type):
     score = 50
-
-    # 1. Alignment
     if signal_type == "BUY":
-        if align_score == 3:
-            score += 25  # Strong Trend
-        elif align_score == 1:
-            score += 10  # Scalp
-        elif align_score == -1:
-            score += 15  # Resumption (▼▲▼ -> 4H aligned)
-    elif signal_type == "SELL":
-        if align_score == -3:
-            score += 25
-        elif align_score == -1:
-            score += 10
-        elif align_score == 1:
+        if align_score == 4:
+            score += 30
+        elif align_score >= 2:
             score += 15
+        elif align_score <= 0:
+            score -= 20
+    elif signal_type == "SELL":
+        if align_score == -4:
+            score += 30
+        elif align_score <= -2:
+            score += 15
+        elif align_score >= 0:
+            score -= 20
 
-    # 2. Institutional Bonuses
-    if inst_context['fvg']: score += 15
-    if inst_context['sweep']: score += 20
-    if inst_context['drive']: score += 10
-    if inst_context['vwap_valid']: score += 5
+    if context['fvg']: score += 15
+    if context['sweep']: score += 20
+    if context['drive']: score += 10
+    if context['vwap_valid']: score += 5
 
-    # 3. Technicals
-    if pressure > 0.65 and signal_type == "BUY": score += 10
-    if pressure < 0.35 and signal_type == "SELL": score += 10
-    if adx > 25: score += 5
-    if hurst > 0.60: score += 5
-
+    p = metrics['pressure']
+    if (signal_type == "BUY" and p > 0.65) or (signal_type == "SELL" and p < 0.35):
+        score += 10
+    if metrics['hurst'] > 0.60: score += 5
+    if metrics['adx'] > 25: score += 5
     return min(max(int(score), 0), 100)
 
 
@@ -81,208 +76,161 @@ def calculate_trade_params(price, atr, signal_type):
     return price, sl, tp, rr
 
 
-def run_crypto_scan():
+def run_fractal_scan():
     args = parse_arguments()
     backtest_ts = None
     if args.time:
         try:
             dt_obj = datetime.strptime(args.time, "%Y-%m-%d %H:%M")
             backtest_ts = int(dt_obj.timestamp())
-            now_str = f"{args.time} [BACKTEST]"
-            print(f"\n{Colors.YELLOW}⚠️  LOADING MARKET STATE FROM: {args.time}{Colors.RESET}")
+            title_suffix = f"[BACKTEST: {args.time}]"
         except ValueError:
-            print(f"{Colors.RED}❌ Error: Incorrect time format.{Colors.RESET}")
+            print(f"{Colors.RED}❌ Date Error.{Colors.RESET}")
             return
     else:
-        now_str = datetime.now().strftime("%H:%M")
+        title_suffix = datetime.now().strftime("%H:%M")
 
-    WIDTH = 148
-    print("=" * WIDTH)
-    print(f" DELTA SCANNER v19.3 [RESUMPTION LOGIC] | {now_str}")
-    print("=" * WIDTH)
-
-    header = (
-        f" {'SYMBOL':<9} {'SIGNAL':<12} {'CONTEXT':<12} {'15m|1H|4H':<12} {'Q':<3} | "
-        f"{'METRICS (Z/V/H/P)':<35} | {'TRADE LEVELS':<34} | {'RISK'}"
-    )
-    print(header)
-    print("-" * WIDTH)
+    ConsoleUI.header(f"DELTA FRACTAL SCANNER v20.6 {title_suffix}", "4-LEVEL ENGINE")
 
     fetcher = DeltaDataFetcher()
-    scanned = 0
-    found = 0
-    start_time = time.time()
 
     for symbol in ScannerConfig.WATCHLIST:
         try:
-            scanned += 1
-            df_15m = fetcher.get_historical_data(symbol, resolution="15m", candles=300, end_timestamp=backtest_ts)
-            df_1h = fetcher.get_historical_data(symbol, resolution="1h", candles=100, end_timestamp=backtest_ts)
-            df_4h = fetcher.get_historical_data(symbol, resolution="4h", candles=100, end_timestamp=backtest_ts)
+            d_ltf = fetcher.get_historical_data(symbol, ScannerConfig.TF_LTF, 300, backtest_ts)
+            d_mtf = fetcher.get_historical_data(symbol, ScannerConfig.TF_MTF, 100, backtest_ts)
+            d_pri = fetcher.get_historical_data(symbol, ScannerConfig.TF_PRI, 100, backtest_ts)
+            d_htf = fetcher.get_historical_data(symbol, ScannerConfig.TF_HTF, 100, backtest_ts)
 
-            if df_15m.empty:
-                print(f" {symbol:<9} {Colors.DIM}Skipping{Colors.RESET}")
+            if d_ltf.empty or d_pri.empty:
+                print(f"{ConsoleUI.LEFT_PAD}{symbol:<9} {Colors.DIM}Skipping (No Data){Colors.RESET}")
                 continue
 
-            price = df_15m['close'].iloc[-1]
-            t_15 = get_trend_state(df_15m)
-            t_1h = get_trend_state(df_1h)
-            t_4h = get_trend_state(df_4h)
+            t_ltf = get_trend_state(d_ltf)
+            t_mtf = get_trend_state(d_mtf)
+            t_pri = get_trend_state(d_pri)
+            t_htf = get_trend_state(d_htf)
+            align_score = t_ltf + t_mtf + t_pri + t_htf
 
-            align_score = t_15 + t_1h + t_4h
-            arrow_map = {1: f"{Colors.GREEN}▲{Colors.RESET}", -1: f"{Colors.RED}▼{Colors.RESET}", 0: "-"}
-            raw_arrows = f"{arrow_map[t_15]}  {arrow_map[t_1h]}  {arrow_map[t_4h]}"
-            align_str = f"{raw_arrows}     "
+            # --- [ARROW PADDING ALIGNMENT] ---
+            # Header Width (W_ALN) = 10
+            # Arrows Visual Width (4 arrows + 3 spaces) = 7
+            # Padding: 1 space left, 2 spaces right = 10 total
+            arrows = {1: f"{Colors.GREEN}▲{Colors.RESET}", -1: f"{Colors.RED}▼{Colors.RESET}", 0: "-"}
+            raw_arrows = f"{arrows[t_ltf]} {arrows[t_mtf]} {arrows[t_pri]} {arrows[t_htf]}"
+            align_str = f" {raw_arrows}  "
+            # ---------------------------------
 
-            hurst = calculate_hurst(df_15m['close']).value
-            z_score = calculate_z_score(df_15m, period=20)
-            adx = calculate_adx(df_15m)
-            atr = calculate_atr(df_15m)
-            pressure = calculate_candle_pressure(df_15m)
+            price = d_ltf['close'].iloc[-1]
+            hurst = calculate_hurst(d_ltf['close']).value
+            z_score = calculate_z_score(d_ltf, period=20)
+            adx = calculate_adx(d_ltf)
+            atr = calculate_atr(d_ltf)
+            pressure = calculate_candle_pressure(d_ltf)
 
-            fvg_data = detect_fair_value_gaps(df_15m)
-            sweep_data = detect_liquidity_sweep(df_15m)
-            vwap_data = calculate_vwap_metrics(df_15m)
-            drive_type = check_ohl_drive(df_15m.iloc[-1])
+            fvg_data = detect_fair_value_gaps(d_ltf)
+            sweep_data = detect_liquidity_sweep(d_ltf)
+            drive_type = check_ohl_drive(d_ltf.iloc[-1])
+            vwap_data = calculate_vwap_metrics(d_pri)
 
-            avg_vol = df_15m['volume'].rolling(20).mean().iloc[-1]
-            rvol = df_15m['volume'].iloc[-1] / avg_vol if avg_vol > 0 else 0
+            avg_vol = d_ltf['volume'].rolling(20).mean().iloc[-1]
+            rvol = d_ltf['volume'].iloc[-1] / avg_vol if avg_vol > 0 else 0
 
-            inst_context = {'fvg': False, 'sweep': False, 'drive': False, 'vwap_valid': True}
-            context_label = "WAIT"
+            context = {'fvg': False, 'sweep': False, 'drive': False, 'vwap_valid': True}
+            ctx_label = "WAIT"
 
-            if vwap_data['zone'] == 'EXTREME_PREMIUM': inst_context['vwap_valid'] = False
-            if vwap_data['zone'] == 'EXTREME_DISCOUNT': inst_context['vwap_valid'] = False
+            if vwap_data['zone'] == 'EXTREME_PREMIUM': context['vwap_valid'] = False
+            if vwap_data['zone'] == 'EXTREME_DISCOUNT': context['vwap_valid'] = False
 
             signal = "NEUTRAL"
-            signal_type = "NONE"
-
-            # ------------------------------------------------------------------
-            # STRATEGY BIAS LOGIC (Improved)
-            # ------------------------------------------------------------------
+            sig_type = "NONE"
             bias = "NONE"
 
-            # 1. STRONG: All timeframes align (▲▲▲ or ▼▼▼)
-            if abs(align_score) == 3:
-                bias = "STRONG"
-
-            # 2. SCALP: 15m & 1H align, but 4H disagrees (▲▲▼ or ▼▼▲)
-            #    Trading the immediate momentum against the macro trend.
-            elif t_15 == t_1h and t_15 != 0:
+            if abs(align_score) == 4:
+                bias = "IMPULSE"
+            elif t_htf == t_ltf and t_htf != t_pri:
+                bias = "RESUME"
+            elif t_ltf == t_mtf == t_pri and t_ltf != 0:
+                bias = "INTRADAY"
+            elif t_ltf == t_mtf and t_ltf != t_pri:
                 bias = "SCALP"
 
-            # 3. RESUMPTION: 15m matches 4H, but 1H disagrees (▼▲▼ or ▲▼▲)
-            #    Crucial for catching the end of a pullback.
-            elif t_15 == t_4h and t_15 != 0:
-                bias = "RESUME"
-
-            # ------------------------------------------------------------------
-            # SIGNAL GENERATION
-            # ------------------------------------------------------------------
             if bias != "NONE":
-                # Direction follows the 15m (Execution) timeframe
-                direction = t_15
-
-                # --- Z-SCORE LIMITS (The Safety Valve) ---
-                if bias == "STRONG":
-                    z_limit = 2.5  # Room to run
+                direction = t_ltf
+                if bias == "IMPULSE":
+                    z_cap = 2.5
                 elif bias == "RESUME":
-                    z_limit = 1.5  # Moderate room
-                else:  # SCALP (Counter-Trend)
-                    z_limit = 1.0  # STRICT limit. Don't chase.
+                    z_cap = 2.0
+                elif bias == "INTRADAY":
+                    z_cap = 1.5
+                else:
+                    z_cap = 1.0
 
                 has_fvg = (direction == 1 and fvg_data['type'] == 'BULLISH') or \
                           (direction == -1 and fvg_data['type'] == 'BEARISH')
-                has_drive = (direction == 1 and drive_type == 'BULLISH_DRIVE') or \
-                            (direction == -1 and drive_type == 'BEARISH_DRIVE')
 
                 if has_fvg:
-                    inst_context['fvg'] = True
-                    context_label = "FVG_TEST"
-                if has_drive:
-                    inst_context['drive'] = True
-                    context_label = "OHL_DRIVE"
+                    context['fvg'] = True
+                    ctx_label = "FVG_TEST"
+                if drive_type != "NONE":
+                    context['drive'] = True
+                    ctx_label = "OHL_DRIVE"
 
-                # ENTRY CHECKS
-                if direction == 1:  # Bull
-                    # Fix: Even FVG needs some pressure (no P=0.00 buys)
-                    is_pressure_ok = pressure > 0.45 or (has_fvg and pressure > 0.25) or has_drive
-                    is_z_ok = z_score < z_limit
+                valid_z = (z_score < z_cap) if direction == 1 else (z_score > -z_cap)
+                min_p = 0.45 if bias == "IMPULSE" else 0.60
+                valid_p = (pressure > min_p) if direction == 1 else (pressure < (1 - min_p))
 
-                    if is_z_ok:
-                        if is_pressure_ok and inst_context['vwap_valid']:
-                            signal = f"{bias}_BUY"
-                            signal_type = "BUY"
-                            if context_label == "WAIT": context_label = "GO"
-                    else:
-                        if context_label == "WAIT": context_label = "EXTENDED"
+                if has_fvg or context['drive']: valid_p = True
 
-                elif direction == -1:  # Bear
-                    is_pressure_ok = pressure < 0.55 or (has_fvg and pressure < 0.75) or has_drive
-                    is_z_ok = z_score > -z_limit
+                if valid_z and valid_p and context['vwap_valid']:
+                    signal = f"{bias}_{'BUY' if direction == 1 else 'SELL'}"
+                    sig_type = "BUY" if direction == 1 else "SELL"
+                    if ctx_label == "WAIT": ctx_label = "GO"
+                elif not valid_z:
+                    ctx_label = "EXTENDED"
 
-                    if is_z_ok:
-                        if is_pressure_ok and inst_context['vwap_valid']:
-                            signal = f"{bias}_SELL"
-                            signal_type = "SELL"
-                            if context_label == "WAIT": context_label = "GO"
-                    else:
-                        if context_label == "WAIT": context_label = "EXTENDED"
-
-            # --- SWEEP LOGIC (Reversal King) ---
             if sweep_data['has_sweep']:
-                inst_context['sweep'] = True
+                context['sweep'] = True
+                ctx_label = "LIQ_GRAB"
                 if sweep_data['type'] == 'BULLISH_SWEEP':
                     signal = "SWEEP_BUY"
-                    signal_type = "BUY"
-                    context_label = "LIQ_GRAB"
-                elif sweep_data['type'] == 'BEARISH_SWEEP':
+                    sig_type = "BUY"
+                else:
                     signal = "SWEEP_SELL"
-                    signal_type = "SELL"
-                    context_label = "LIQ_GRAB"
+                    sig_type = "SELL"
 
-            # Output Formatting
-            quality = calculate_quality_score(z_score, hurst, adx, align_score, pressure, inst_context, signal_type)
-            est_win_rate = DEFAULT_WIN_RATE + ((quality - 50) / 200)
-            entry, sl, tp, rr = calculate_trade_params(price, atr, signal_type)
+            metrics_dict = {'z': z_score, 'hurst': hurst, 'adx': adx, 'pressure': pressure}
+            quality = calculate_quality_score(metrics_dict, align_score, context, sig_type)
+            entry, sl, tp, rr = calculate_trade_params(price, atr, sig_type)
 
-            kelly_pct = 0.0
-            if signal_type != "NONE":
-                found += 1
-                k = (est_win_rate - ((1 - est_win_rate) / rr))
-                kelly_pct = min(max(k * KELLY_FRACTION * 100, 0.0), MAX_RISK_PER_TRADE)
+            kelly = 0.0
+            if sig_type != "NONE":
+                win_prob = DEFAULT_WIN_RATE + ((quality - 50) / 200)
+                k = (win_prob - ((1 - win_prob) / rr))
+                kelly = min(max(k * KELLY_FRACTION * 100, 0.0), MAX_RISK_PER_TRADE)
 
-            c_sig = Colors.GREEN if "BUY" in signal else (Colors.RED if "SELL" in signal else Colors.DIM)
+            sig_disp = signal.replace("IMPULSE", "IMP").replace("INTRADAY", "DAY").replace("RESUME", "RES")
 
-            def fmt(v, f="{:.1f}"):
-                return "-" if str(v) == 'nan' else f.format(v)
+            def fmt(v):
+                return "-" if str(v) == 'nan' else f"{v:.1f}"
 
-            metrics = f"Z:{fmt(z_score)} V:{fmt(rvol)} H:{fmt(hurst, '{:.2f}')} P:{pressure:.2f}"
+            met_str = f"Z:{fmt(z_score)} V:{fmt(rvol)} H:{hurst:.2f} P:{pressure:.2f}"
 
-            if signal != "NEUTRAL":
-                levels = f"E:{entry:.2f} S:{sl:.2f} T:{tp:.2f}"
-                risk = f"K:{kelly_pct:.1f}%"
-            else:
-                levels = "-"
-                risk = "-"
-                c_sig = Colors.DIM
+            lvl_str = "-"
+            risk_str = "-"
+            if sig_type != "NONE":
+                lvl_str = f"E:{entry:.2f} S:{sl:.2f} T:{tp:.2f}"
+                risk_str = f"K:{kelly:.1f}%"
 
-            sig_disp = signal.replace("STRONG_", "STR_").replace("SCALP_", "SCL_").replace("RESUME_", "RES_")
-
-            row_str = (
-                f" {symbol:<9} {c_sig}{sig_disp:<12}{Colors.RESET} {context_label:<12} "
-                f"{align_str} {quality:<3} | "
-                f"{metrics:<35} | {levels:<34} | {risk}"
-            )
-            print(row_str)
+            ConsoleUI.format_row(symbol, sig_disp, ctx_label, align_str, quality, met_str, lvl_str, risk_str)
 
         except Exception as e:
-            print(f" {symbol:<9} Data Error: {e}")
+            print(f"{ConsoleUI.LEFT_PAD}{symbol:<9} {Colors.RED}Error: {e}{Colors.RESET}")
 
-    elapsed = time.time() - start_time
-    print("-" * WIDTH)
-    print(f" [KEY] RES: Trend Resumption | SCL: Counter-Trend | EXTENDED: Z-Score Limit Hit")
+    ConsoleUI.print_line()
+    print(f"{ConsoleUI.LEFT_PAD}[KEY] FRACTAL: 5m | 15m | 1H | 4H")
+    print(
+        f"{ConsoleUI.LEFT_PAD}[STRATEGIES] IMP: Strong Trend | RES: Pullback End | DAY: Intraday Trend | SCL: Counter-Trend")
 
 
 if __name__ == "__main__":
-    run_crypto_scan()
+    run_fractal_scan()

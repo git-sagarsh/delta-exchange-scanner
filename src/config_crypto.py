@@ -1,5 +1,5 @@
 """
-Delta Institutional Config v1.4 - CLEAN LIST
+Delta Institutional Config v2.0 - 4-LEVEL FRACTAL
 """
 import os
 from dotenv import load_dotenv
@@ -12,20 +12,17 @@ class DeltaConfig:
     API_SECRET = os.getenv("DELTA_API_SECRET")
 
 class ScannerConfig:
-    # REMOVED SOLUSDT to prevent data errors
     WATCHLIST = [
-        "BTCUSD", "ETHUSD", "XRPUSDT",
-        "BNBUSDT", "DOGEUSDT", "LTCUSDT",
-        "AVAXUSDT", "LINKUSDT"
+        "BTCUSD", "ETHUSD", "XRPUSDT", "BNBUSDT",
+        "DOGEUSDT", "LTCUSDT", "AVAXUSDT", "LINKUSDT", "SOLUSDT"
     ]
 
-    # Execution Timeframe (Entry)
-    TIMEFRAME = "15m"
+    # --- 4-LEVEL FRACTAL SYSTEM ---
+    TF_LTF = "5m"    # Execution / Precision
+    TF_MTF = "15m"   # Tactical / Momentum
+    TF_PRI = "1h"    # Primary Trend
+    TF_HTF = "4h"    # Strategic Direction
 
-    # Trend Context Timeframe
-    MTF_TIMEFRAME = "1h"
-
-    # Increased fetch size for indicator warmup
     LOOKBACK_CANDLES = 300
 
 class CryptoThresholds:
