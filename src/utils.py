@@ -1,7 +1,8 @@
 """
-Utilities for Delta Scanner
-Handles ANSI Colors and formatted Table Output.
+Utilities for Delta Scanner v2.2
+Optimized for 147-char Laptop Width with Smart ANSI Alignment.
 """
+import re
 
 class Colors:
     RESET = "\033[0m"
@@ -16,21 +17,34 @@ class Colors:
     DIM = "\033[2m"
 
 class ConsoleUI:
-    # --- VISUAL CONFIGURATION ---
-    # [FIX] Set to empty string to remove extra spaces at the start
     LEFT_PAD = ""
 
-    # Column Widths (Total: ~148 chars)
+    # --- OPTIMIZED WIDTHS (TOTAL: ~147 chars) ---
     W_SYM = 9
-    W_SIG = 10
+    W_SIG = 11
     W_CTX = 11
-    W_ALN = 10      # Matches "L|M|P|H" (7 chars + padding)
+    W_ALN = 9
     W_Q   = 3
-    W_MET = 41
-    W_LVL = 39
+    # Metrics needs space for Z/V/A/H/P/O
+    W_MET = 43
+    W_LVL = 35
     W_RSK = 6
 
-    TOTAL_WIDTH = 148
+    # Sum + Separators (~13 chars) = ~140-145 chars
+    TOTAL_WIDTH = 147
+
+    @staticmethod
+    def _visible_len(s: str) -> int:
+        """Calculates length of string ignoring ANSI color codes."""
+        ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
+        return len(ansi_escape.sub('', str(s)))
+
+    @staticmethod
+    def pad_col(text: str, width: int) -> str:
+        """Pads a string to specific visual width, respecting colors."""
+        vis_len = ConsoleUI._visible_len(text)
+        padding = max(0, width - vis_len)
+        return text + (" " * padding)
 
     @staticmethod
     def print_line(char="-"):
@@ -43,35 +57,73 @@ class ConsoleUI:
     @staticmethod
     def header(title, subtitle):
         ConsoleUI.print_double_line()
+        # Title alignment
         print(f"{ConsoleUI.LEFT_PAD}{Colors.BOLD}{Colors.CYAN}{title:<105}{Colors.RESET} | {subtitle}")
         ConsoleUI.print_double_line()
 
-        # Header Construction
+        # Header Construction (Standard python padding works here as headers have no colors)
         h_str = (
             f"{ConsoleUI.LEFT_PAD}"
             f"{'SYMBOL':<{ConsoleUI.W_SYM}} {'SIGNAL':<{ConsoleUI.W_SIG}} {'CONTEXT':<{ConsoleUI.W_CTX}} "
-            f"{' L|M|P|H':<{ConsoleUI.W_ALN}} {'Q':<{ConsoleUI.W_Q}} | "
-            f"{'METRICS (Z/V/H/P)':<{ConsoleUI.W_MET}} | {'TRADE LEVELS':<{ConsoleUI.W_LVL}} | {'RISK':<{ConsoleUI.W_RSK}}"
+            f"{'L|M|P|H':<{ConsoleUI.W_ALN}} {'Q':<{ConsoleUI.W_Q}} | "
+            f"{'METRICS (Z/V/A/H/P/O)':<{ConsoleUI.W_MET}} | {'TRADE LEVELS':<{ConsoleUI.W_LVL}} | {'RISK':<{ConsoleUI.W_RSK}}"
         )
         print(f"{Colors.BOLD}{h_str}{Colors.RESET}")
         ConsoleUI.print_line()
 
     @staticmethod
     def format_row(sym, signal, context, align_str, qual, metrics, levels, risk):
-        # Color Logic
+        # 1. Apply Colors to Status Columns
         c_sig = Colors.DIM
         if "BUY" in signal: c_sig = Colors.GREEN
         elif "SELL" in signal: c_sig = Colors.RED
+        elif "SWEEP" in signal: c_sig = Colors.MAGENTA
 
         c_ctx = Colors.RESET
         if "FVG" in context or "GRAB" in context: c_ctx = Colors.YELLOW
-        elif "DRIVE" in context: c_ctx = Colors.MAGENTA
+        elif "DRIVE" in context: c_ctx = Colors.CYAN
+        elif "SQUEEZE" in context: c_ctx = Colors.MAGENTA
 
-        # Row Construction
+        # 2. Construct Colored Strings
+        s_sig = f"{c_sig}{signal}{Colors.RESET}"
+        s_ctx = f"{c_ctx}{context}{Colors.RESET}"
+
+        # 3. Use Smart Padding for Alignment
         row = (
             f"{ConsoleUI.LEFT_PAD}"
-            f"{sym:<{ConsoleUI.W_SYM}} {c_sig}{signal:<{ConsoleUI.W_SIG}}{Colors.RESET} "
-            f"{c_ctx}{context:<{ConsoleUI.W_CTX}}{Colors.RESET} {align_str} "
-            f"{qual:<{ConsoleUI.W_Q}} | {metrics:<{ConsoleUI.W_MET}} | {levels:<{ConsoleUI.W_LVL}} | {risk:<{ConsoleUI.W_RSK}}"
+            f"{ConsoleUI.pad_col(sym, ConsoleUI.W_SYM)} "
+            f"{ConsoleUI.pad_col(s_sig, ConsoleUI.W_SIG)} "
+            f"{ConsoleUI.pad_col(s_ctx, ConsoleUI.W_CTX)} "
+            f"{ConsoleUI.pad_col(align_str, ConsoleUI.W_ALN)} "
+            f"{ConsoleUI.pad_col(str(qual), ConsoleUI.W_Q)} | "
+            f"{ConsoleUI.pad_col(metrics, ConsoleUI.W_MET)} | "
+            f"{ConsoleUI.pad_col(levels, ConsoleUI.W_LVL)} | "
+            f"{ConsoleUI.pad_col(risk, ConsoleUI.W_RSK)}"
         )
         print(row)
+
+    @staticmethod
+    def print_footer(scan_results):
+        ConsoleUI.print_double_line()
+        print(f"\n{Colors.BOLD}=== v17.3 EXECUTIVE INTELLIGENCE ==={Colors.RESET}\n")
+
+        whales = [r for r in scan_results if r['quality'] >= 75 and r['signal_type'] != "NONE"]
+        print(f"{Colors.BOLD}[!] WHALE ACTIVITY (Quality >= 75):{Colors.RESET}")
+        if not whales:
+            print(f"  {Colors.DIM}(No high-conviction setups found){Colors.RESET}")
+        else:
+            for w in whales:
+                c = Colors.GREEN if "BUY" in w['signal'] else Colors.RED
+                print(f"  {c}{w['symbol']:<9}{Colors.RESET} [{w['context']}]: {w['signal']} | Conf: {w['quality']}%")
+
+        print(f"\n{Colors.BOLD}Risk & Sizing (VIX Normalized):{Colors.RESET}")
+        actionable = [r for r in scan_results if r['trade_active']]
+        if not actionable:
+             print(f"  {Colors.DIM}(No actionable trades){Colors.RESET}")
+        else:
+            for a in actionable:
+                c = Colors.GREEN if "BUY" in a['signal'] else Colors.RED
+                entry = a['levels'].split(' ')[0] if 'E:' in a['levels'] else 'Market'
+                print(f"  {c}{a['symbol']:<9}{Colors.RESET}: Allocation {a['risk']} | Entry: {entry}")
+
+        print(f"\n{Colors.DIM}[DONE] Single-pass scan completed successfully.{Colors.RESET}")

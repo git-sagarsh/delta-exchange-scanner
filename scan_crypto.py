@@ -3,6 +3,7 @@ import argparse
 from datetime import datetime
 from src.config_crypto import ScannerConfig
 from src.delta_data import DeltaDataFetcher
+from src.delta_options import DeltaOptionsAnalyzer
 from src.indicators import (
     calculate_hurst, calculate_z_score, calculate_adx, calculate_atr,
     calculate_candle_pressure, detect_fair_value_gaps, detect_liquidity_sweep,
@@ -33,34 +34,42 @@ def get_trend_state(df):
     return 1 if price > ema20 else -1
 
 
-def calculate_quality_score(metrics, align_score, context, signal_type):
+def calculate_quality_score(metrics, align_score, context, signal_type, opt_score):
     score = 50
+    # Alignment Bonus
     if signal_type == "BUY":
         if align_score == 4:
-            score += 30
+            score += 25
         elif align_score >= 2:
-            score += 15
+            score += 10
         elif align_score <= 0:
             score -= 20
     elif signal_type == "SELL":
         if align_score == -4:
-            score += 30
+            score += 25
         elif align_score <= -2:
-            score += 15
+            score += 10
         elif align_score >= 0:
             score -= 20
 
+    # Context Bonus
     if context['fvg']: score += 15
     if context['sweep']: score += 20
     if context['drive']: score += 10
     if context['vwap_valid']: score += 5
 
+    # Options Bonus
+    if opt_score > 0 and signal_type == "BUY": score += 10
+    if opt_score < 0 and signal_type == "SELL": score += 10
+
+    # Metrics Bonus
     p = metrics['pressure']
     if (signal_type == "BUY" and p > 0.65) or (signal_type == "SELL" and p < 0.35):
         score += 10
     if metrics['hurst'] > 0.60: score += 5
     if metrics['adx'] > 25: score += 5
-    return min(max(int(score), 0), 100)
+
+    return min(max(int(score), 0), 99)
 
 
 def calculate_trade_params(price, atr, signal_type):
@@ -93,9 +102,13 @@ def run_fractal_scan():
     ConsoleUI.header(f"DELTA FRACTAL SCANNER v20.6 {title_suffix}", "4-LEVEL ENGINE")
 
     fetcher = DeltaDataFetcher()
+    opt_analyzer = DeltaOptionsAnalyzer()
+
+    scan_results = []
 
     for symbol in ScannerConfig.WATCHLIST:
         try:
+            # 1. Fetch Data
             d_ltf = fetcher.get_historical_data(symbol, ScannerConfig.TF_LTF, 300, backtest_ts)
             d_mtf = fetcher.get_historical_data(symbol, ScannerConfig.TF_MTF, 100, backtest_ts)
             d_pri = fetcher.get_historical_data(symbol, ScannerConfig.TF_PRI, 100, backtest_ts)
@@ -105,20 +118,37 @@ def run_fractal_scan():
                 print(f"{ConsoleUI.LEFT_PAD}{symbol:<9} {Colors.DIM}Skipping (No Data){Colors.RESET}")
                 continue
 
+            # 2. Options Analysis
+            base_sym = symbol.replace("USD", "").replace("T", "")
+            opt_data = None
+            if base_sym in ["BTC", "ETH", "SOL", "XRP", "BNB"]:
+                pct_chg = (d_ltf['close'].iloc[-1] - d_ltf['open'].iloc[-1]) / d_ltf['open'].iloc[-1]
+                # Use getattr to prevent crash if method missing, returns None
+                if hasattr(opt_analyzer, 'analyze_options_confluence'):
+                    opt_data = opt_analyzer.analyze_options_confluence(base_sym, d_ltf['close'].iloc[-1], pct_chg)
+
+            opt_code = "N"
+            opt_score = 0
+            if opt_data:
+                sent = opt_data.get('overall_sentiment', 'NEUTRAL')
+                if sent == 'BULLISH':
+                    opt_code = "B+" if opt_data.get('has_confluence') else "B"
+                    opt_score = 1
+                elif sent == 'BEARISH':
+                    opt_code = "S-" if opt_data.get('has_confluence') else "S"
+                    opt_score = -1
+
+            # 3. Technical Calculations
             t_ltf = get_trend_state(d_ltf)
             t_mtf = get_trend_state(d_mtf)
             t_pri = get_trend_state(d_pri)
             t_htf = get_trend_state(d_htf)
             align_score = t_ltf + t_mtf + t_pri + t_htf
 
-            # --- [ARROW PADDING ALIGNMENT] ---
-            # Header Width (W_ALN) = 10
-            # Arrows Visual Width (4 arrows + 3 spaces) = 7
-            # Padding: 1 space left, 2 spaces right = 10 total
-            arrows = {1: f"{Colors.GREEN}▲{Colors.RESET}", -1: f"{Colors.RED}▼{Colors.RESET}", 0: "-"}
+            arrows = {1: f"{Colors.GREEN}▲{Colors.RESET}", -1: f"{Colors.RED}▼{Colors.RESET}",
+                      0: f"{Colors.DIM}▬{Colors.RESET}"}
             raw_arrows = f"{arrows[t_ltf]} {arrows[t_mtf]} {arrows[t_pri]} {arrows[t_htf]}"
-            align_str = f" {raw_arrows}  "
-            # ---------------------------------
+            align_str = f" {raw_arrows}"
 
             price = d_ltf['close'].iloc[-1]
             hurst = calculate_hurst(d_ltf['close']).value
@@ -135,6 +165,7 @@ def run_fractal_scan():
             avg_vol = d_ltf['volume'].rolling(20).mean().iloc[-1]
             rvol = d_ltf['volume'].iloc[-1] / avg_vol if avg_vol > 0 else 0
 
+            # 4. Logic & Signals
             context = {'fvg': False, 'sweep': False, 'drive': False, 'vwap_valid': True}
             ctx_label = "WAIT"
 
@@ -156,14 +187,7 @@ def run_fractal_scan():
 
             if bias != "NONE":
                 direction = t_ltf
-                if bias == "IMPULSE":
-                    z_cap = 2.5
-                elif bias == "RESUME":
-                    z_cap = 2.0
-                elif bias == "INTRADAY":
-                    z_cap = 1.5
-                else:
-                    z_cap = 1.0
+                z_cap = 2.5 if bias == "IMPULSE" else (2.0 if bias == "RESUME" else 1.5)
 
                 has_fvg = (direction == 1 and fvg_data['type'] == 'BULLISH') or \
                           (direction == -1 and fvg_data['type'] == 'BEARISH')
@@ -179,27 +203,30 @@ def run_fractal_scan():
                 min_p = 0.45 if bias == "IMPULSE" else 0.60
                 valid_p = (pressure > min_p) if direction == 1 else (pressure < (1 - min_p))
 
+                opt_valid = True
+                if direction == 1 and "S" in opt_code: opt_valid = False
+                if direction == -1 and "B" in opt_code: opt_valid = False
+
                 if has_fvg or context['drive']: valid_p = True
 
-                if valid_z and valid_p and context['vwap_valid']:
+                if valid_z and valid_p and context['vwap_valid'] and opt_valid:
                     signal = f"{bias}_{'BUY' if direction == 1 else 'SELL'}"
                     sig_type = "BUY" if direction == 1 else "SELL"
                     if ctx_label == "WAIT": ctx_label = "GO"
                 elif not valid_z:
                     ctx_label = "EXTENDED"
+                elif not opt_valid:
+                    ctx_label = "OPT_DIV"
 
             if sweep_data['has_sweep']:
                 context['sweep'] = True
                 ctx_label = "LIQ_GRAB"
-                if sweep_data['type'] == 'BULLISH_SWEEP':
-                    signal = "SWEEP_BUY"
-                    sig_type = "BUY"
-                else:
-                    signal = "SWEEP_SELL"
-                    sig_type = "SELL"
+                signal = "SWEEP_BUY" if sweep_data['type'] == 'BULLISH_SWEEP' else "SWEEP_SELL"
+                sig_type = "BUY" if "BUY" in signal else "SELL"
 
+            # 5. Quality & Trade Params
             metrics_dict = {'z': z_score, 'hurst': hurst, 'adx': adx, 'pressure': pressure}
-            quality = calculate_quality_score(metrics_dict, align_score, context, sig_type)
+            quality = calculate_quality_score(metrics_dict, align_score, context, sig_type, opt_score)
             entry, sl, tp, rr = calculate_trade_params(price, atr, sig_type)
 
             kelly = 0.0
@@ -208,12 +235,29 @@ def run_fractal_scan():
                 k = (win_prob - ((1 - win_prob) / rr))
                 kelly = min(max(k * KELLY_FRACTION * 100, 0.0), MAX_RISK_PER_TRADE)
 
+            # 6. Formatting & Coloring
             sig_disp = signal.replace("IMPULSE", "IMP").replace("INTRADAY", "DAY").replace("RESUME", "RES")
 
-            def fmt(v):
-                return "-" if str(v) == 'nan' else f"{v:.1f}"
+            # --- COLOR CODING METRICS ---
+            def c_val(v, is_good, is_bad=False):
+                if is_good: return f"{Colors.GREEN}{v}{Colors.RESET}"
+                if is_bad: return f"{Colors.RED}{v}{Colors.RESET}"
+                return f"{Colors.DIM}{v}{Colors.RESET}"
 
-            met_str = f"Z:{fmt(z_score)} V:{fmt(rvol)} H:{hurst:.2f} P:{pressure:.2f}"
+            # Z-Score Color
+            z_c = c_val(f"{z_score:.1f}", abs(z_score) > 2.0)
+            # Volume Color
+            v_c = c_val(f"{rvol:.1f}", rvol > 1.5)
+            # ADX Color
+            a_c = c_val(str(int(adx)), adx > 25)
+            # Hurst Color
+            h_c = c_val(f"{hurst:.2f}", hurst > 0.60, hurst < 0.45)
+            # Pressure Color
+            p_c = c_val(f"{pressure:.2f}", pressure > 0.65, pressure < 0.35)
+            # Options Color
+            o_c = c_val(opt_code, "B" in opt_code, "S" in opt_code)
+
+            met_str = f"Z:{z_c} V:{v_c} A:{a_c} H:{h_c} P:{p_c} O:{o_c}"
 
             lvl_str = "-"
             risk_str = "-"
@@ -221,15 +265,23 @@ def run_fractal_scan():
                 lvl_str = f"E:{entry:.2f} S:{sl:.2f} T:{tp:.2f}"
                 risk_str = f"K:{kelly:.1f}%"
 
+            scan_results.append({
+                'symbol': symbol,
+                'signal': sig_disp,
+                'signal_type': sig_type,
+                'context': ctx_label,
+                'quality': quality,
+                'risk': risk_str,
+                'levels': lvl_str,
+                'trade_active': sig_type != "NONE"
+            })
+
             ConsoleUI.format_row(symbol, sig_disp, ctx_label, align_str, quality, met_str, lvl_str, risk_str)
 
         except Exception as e:
             print(f"{ConsoleUI.LEFT_PAD}{symbol:<9} {Colors.RED}Error: {e}{Colors.RESET}")
 
-    ConsoleUI.print_line()
-    print(f"{ConsoleUI.LEFT_PAD}[KEY] FRACTAL: 5m | 15m | 1H | 4H")
-    print(
-        f"{ConsoleUI.LEFT_PAD}[STRATEGIES] IMP: Strong Trend | RES: Pullback End | DAY: Intraday Trend | SCL: Counter-Trend")
+    ConsoleUI.print_footer(scan_results)
 
 
 if __name__ == "__main__":
