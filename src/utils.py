@@ -116,7 +116,7 @@ class ConsoleUI:
                 c = Colors.GREEN if "BUY" in w['signal'] else Colors.RED
                 print(f"  {c}{w['symbol']:<9}{Colors.RESET} [{w['context']}]: {w['signal']} | Conf: {w['quality']}%")
 
-        print(f"\n{Colors.BOLD}Risk & Sizing (VIX Normalized):{Colors.RESET}")
+        print(f"\n{Colors.BOLD}Risk & Sizing (quarter-Kelly, capped at 5%):{Colors.RESET}")
         actionable = [r for r in scan_results if r['trade_active']]
         if not actionable:
              print(f"  {Colors.DIM}(No actionable trades){Colors.RESET}")

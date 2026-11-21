@@ -1,8 +1,8 @@
-import time
 import argparse
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from src.config_crypto import ScannerConfig
-from src.delta_data import DeltaDataFetcher
+from src.delta_data import DeltaDataFetcher, base_asset, resolve_symbol
 from src.delta_options import DeltaOptionsAnalyzer
 from src.indicators import (
     calculate_hurst, calculate_z_score, calculate_adx, calculate_atr,
@@ -23,15 +23,16 @@ DEFAULT_WIN_RATE = 0.45
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description='Delta 4-Level Fractal Scanner')
-    parser.add_argument('--time', type=str, help='Backtest Time: "YYYY-MM-DD HH:MM"', default=None)
+    parser.add_argument('--time', type=str, default=None,
+                        help=f'Backtest Time: "YYYY-MM-DD HH:MM" in {ScannerConfig.BACKTEST_TZ} (SCANNER_TZ); only candles closed by then are used')
     return parser.parse_args()
 
 
 def get_trend_state(df):
     if df.empty or len(df) < 20: return 0
     price = df['close'].iloc[-1]
-    ema20 = df['close'].rolling(20).mean().iloc[-1]
-    return 1 if price > ema20 else -1
+    sma20 = df['close'].rolling(20).mean().iloc[-1]          # a simple 20-bar mean (the variable used to say ema)
+    return 1 if price > sma20 else -1
 
 
 def calculate_quality_score(metrics, align_score, context, signal_type, opt_score):
@@ -90,14 +91,14 @@ def run_fractal_scan():
     backtest_ts = None
     if args.time:
         try:
-            dt_obj = datetime.strptime(args.time, "%Y-%m-%d %H:%M")
+            dt_obj = datetime.strptime(args.time, "%Y-%m-%d %H:%M").replace(tzinfo=ZoneInfo(ScannerConfig.BACKTEST_TZ))
             backtest_ts = int(dt_obj.timestamp())
-            title_suffix = f"[BACKTEST: {args.time}]"
+            title_suffix = f"[BACKTEST: {args.time} {ScannerConfig.BACKTEST_TZ}]"
         except ValueError:
             print(f"{Colors.RED}❌ Date Error.{Colors.RESET}")
             return
     else:
-        title_suffix = datetime.now().strftime("%H:%M")
+        title_suffix = datetime.now(ZoneInfo(ScannerConfig.BACKTEST_TZ)).strftime("%H:%M %Z")
 
     ConsoleUI.header(f"DELTA FRACTAL SCANNER v20.6 {title_suffix}", "4-LEVEL ENGINE")
 
@@ -106,7 +107,19 @@ def run_fractal_scan():
 
     scan_results = []
 
-    for symbol in ScannerConfig.WATCHLIST:
+    # Delta India's own perpetual list decides the names: a symbol it does not list is said, never a silent "No Data".
+    listed = fetcher.perpetual_symbols()
+    if not listed:
+        print(f"{ConsoleUI.LEFT_PAD}{Colors.YELLOW}Perpetual list unreadable ({fetcher.last_error}); scanning the watchlist as written{Colors.RESET}")
+    watchlist = []
+    for name in ScannerConfig.WATCHLIST:
+        sym = resolve_symbol(name, listed)
+        if sym is None:
+            print(f"{ConsoleUI.LEFT_PAD}{name:<9} {Colors.DIM}Skipping (not listed on Delta India){Colors.RESET}")
+        elif sym not in watchlist:
+            watchlist.append(sym)
+
+    for symbol in watchlist:
         try:
             # 1. Fetch Data
             d_ltf = fetcher.get_historical_data(symbol, ScannerConfig.TF_LTF, 300, backtest_ts)
@@ -115,13 +128,13 @@ def run_fractal_scan():
             d_htf = fetcher.get_historical_data(symbol, ScannerConfig.TF_HTF, 100, backtest_ts)
 
             if d_ltf.empty or d_pri.empty:
-                print(f"{ConsoleUI.LEFT_PAD}{symbol:<9} {Colors.DIM}Skipping (No Data){Colors.RESET}")
+                print(f"{ConsoleUI.LEFT_PAD}{symbol:<9} {Colors.DIM}Skipping (No Data: {fetcher.last_error}){Colors.RESET}")
                 continue
 
-            # 2. Options Analysis
-            base_sym = symbol.replace("USD", "").replace("T", "")
+            # 2. Options Analysis (live only: Delta serves no historical chain, so a backtest would read today's OI)
+            base_sym = base_asset(symbol)
             opt_data = None
-            if base_sym in ["BTC", "ETH", "SOL", "XRP", "BNB"]:
+            if backtest_ts is None and base_sym in ["BTC", "ETH", "SOL", "XRP", "BNB"]:
                 pct_chg = (d_ltf['close'].iloc[-1] - d_ltf['open'].iloc[-1]) / d_ltf['open'].iloc[-1]
                 # Use getattr to prevent crash if method missing, returns None
                 if hasattr(opt_analyzer, 'analyze_options_confluence'):
