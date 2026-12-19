@@ -53,7 +53,9 @@ def test_cheap_coins_keep_enough_decimals_to_tell_the_levels_apart():
     assert report.levels_text(xrp) == "E:2.1375 S:2.1225 T:2.1750"
 
 
-@pytest.mark.parametrize("price, decimals", [(67000, 2), (999.5, 2), (67.12, 3), (2.1375, 4), (0.13254, 5), (0.0000213, 9), (0, 2)])
+@pytest.mark.parametrize("price, decimals", [
+    (67000, 2), (999.5, 2), (67.12, 3), (2.1375, 4), (0.13254, 5), (0.0000213, 9), (0, 2),
+])
 def test_price_decimals(price, decimals):
     assert report.price_decimals(price) == decimals
 

@@ -1,50 +1,22 @@
-# ===========================
-# 1. SECURITY & SECRETS (CRITICAL)
-# ===========================
-.env
-*.env
-*.pem
-*.key
-*.ppk
-
-# ===========================
-# 2. LOCAL EXECUTION & CACHE
-# ===========================
-scheduler.py
-src/market_data.db
-*.db
-market_data.db
-cache/
-
-# ===========================
-# 3. PYTHON & ENVIRONMENTS
-# ===========================
+# Python
 __pycache__/
-*.pyc
 *.py[cod]
-*$py.class
+*.egg-info/
+build/
+dist/
 .venv/
 venv/
-env/
+
+# Tools
 .pytest_cache/
-
-# ===========================
-# 4. LOGS & OUTPUTS
-# ===========================
-*.log
-logs/
-scanner.log
-logs_simulation/
-
-# ===========================
-# 5. IDE & SYSTEM FILES
-# ===========================
+.ruff_cache/
 .idea/
 .vscode/
 .DS_Store
 
-# ===========================
-# 6. DATA FILES
-# ===========================
-# Ignore all CSVs by default (to exclude scan results/exports)
+# Local files that should never be committed
+.env
+*.env
+*.log
 *.csv
+*.db

@@ -48,8 +48,11 @@ def test_server_errors_are_retried_with_backoff_then_give_up(naps):
 
 
 def test_a_dropped_connection_is_retried(naps):
-    def flaky(params, state={"first": True}):
-        if state.pop("first", False):
+    attempts = []
+
+    def flaky(params):
+        attempts.append(params)
+        if len(attempts) == 1:
             raise requests.ConnectionError("reset")
         return ok(42)
 

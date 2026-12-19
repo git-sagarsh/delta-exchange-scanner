@@ -46,7 +46,8 @@ def ok(result):
 def rising_candles(start, count, step):
     """`count` candles climbing one point each, newest first like the API sends them."""
     rows = [
-        {"time": start + i * step, "open": 100 + i, "high": 101 + i, "low": 99 + i, "close": 100.5 + i, "volume": 10 + i}
+        {"time": start + i * step, "open": 100 + i, "high": 101 + i, "low": 99 + i,
+         "close": 100.5 + i, "volume": 10 + i}
         for i in range(count)
     ]
     return rows[::-1]
