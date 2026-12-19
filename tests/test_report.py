@@ -1,6 +1,8 @@
 import io
 import re
 
+import pytest
+
 from delta_scanner import report
 from delta_scanner.signals import Setup
 
@@ -42,6 +44,18 @@ def test_levels_and_risk_text():
     assert report.risk_text(setup()) == "K:5.0%"
     assert report.levels_text(neutral()) == "-"
     assert report.risk_text(neutral()) == "-"
+
+
+def test_cheap_coins_keep_enough_decimals_to_tell_the_levels_apart():
+    doge = setup(symbol="DOGEUSD", price=0.13254, entry=0.13254, stop=0.13104, target=0.13629)
+    assert report.levels_text(doge) == "E:0.13254 S:0.13104 T:0.13629"
+    xrp = setup(symbol="XRPUSD", price=2.1375, entry=2.1375, stop=2.1225, target=2.175)
+    assert report.levels_text(xrp) == "E:2.1375 S:2.1225 T:2.1750"
+
+
+@pytest.mark.parametrize("price, decimals", [(67000, 2), (999.5, 2), (67.12, 3), (2.1375, 4), (0.13254, 5), (0.0000213, 9), (0, 2)])
+def test_price_decimals(price, decimals):
+    assert report.price_decimals(price) == decimals
 
 
 def test_row_content():

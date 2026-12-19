@@ -1,4 +1,5 @@
 """Prints a scan as a table, one row per symbol, with a short summary underneath."""
+import math
 import re
 import sys
 
@@ -30,10 +31,21 @@ def short_signal(signal):
     return signal
 
 
+def price_decimals(price):
+    """Decimals needed to show five significant digits, and never fewer than two.
+
+    67000 -> 2, 2.1375 -> 4, 0.13254 -> 5. Two decimals is fine for BTC and useless for DOGE.
+    """
+    if not price > 0:
+        return 2
+    return min(max(2, 4 - math.floor(math.log10(price))), 10)
+
+
 def levels_text(setup):
     if not setup.has_levels:
         return "-"
-    return f"E:{setup.entry:.2f} S:{setup.stop:.2f} T:{setup.target:.2f}"
+    d = price_decimals(setup.entry)
+    return f"E:{setup.entry:.{d}f} S:{setup.stop:.{d}f} T:{setup.target:.{d}f}"
 
 
 def risk_text(setup):
@@ -124,6 +136,6 @@ class Console:
         sized = [s for s in setups if s.has_levels]
         for s in sized:
             symbol = self.paint(f"{s.symbol:<9}", "green" if s.side == "BUY" else "red")
-            self.line(f"  {symbol} risk {s.risk_pct:.1f}% of capital, entry {s.entry:.2f}")
+            self.line(f"  {symbol} risk {s.risk_pct:.1f}% of capital, entry {s.entry:.{price_decimals(s.entry)}f}")
         if not sized:
             self.line("  " + self.paint("nothing to size", "dim"))
