@@ -5,11 +5,11 @@ Integrates: Robust Math (ADX/Hurst), Institutional Footprints (FVG/Sweeps), and 
 import pandas as pd
 import numpy as np
 from typing import Dict, Optional, Tuple, List
-from src.config import (
+from delta_scanner.config import (
     IndicatorPeriods, VWAP_THRESHOLDS,
     CRASH_THRESHOLDS, ValidationRules
 )
-from src.schemas import HurstResult
+from delta_scanner.schemas import HurstResult
 
 
 # =============================================================================

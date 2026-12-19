@@ -3,8 +3,8 @@ candles are {time, open, high, low, close, volume} dicts, option tickers carry `
 import pandas as pd
 import pytest
 
-from src import delta_data as dd
-from src import delta_options as do
+from delta_scanner import market as dd
+from delta_scanner import options as do
 
 H = 3600
 

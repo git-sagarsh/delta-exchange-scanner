@@ -13,7 +13,7 @@ from typing import Dict, List, Optional
 import pandas as pd
 import requests
 
-from src.config_crypto import DeltaConfig
+from delta_scanner.config_crypto import DeltaConfig
 
 OPTION_SYMBOL = re.compile(r"^(?P<cp>[CP])-(?P<und>[A-Z0-9]+)-(?P<strike>\d+(?:\.\d+)?)-(?P<exp>\d{6})$")
 

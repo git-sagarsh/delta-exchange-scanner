@@ -3,9 +3,9 @@ BTC reaches the options leg (it was mangled to 'BC'), and a backtest never reads
 import sys
 from datetime import datetime, timezone
 
-import scan_crypto
-from src import delta_data as dd
-from src import delta_options as do
+from delta_scanner import cli
+from delta_scanner import market as dd
+from delta_scanner import options as do
 from tests.test_delta_api_contract import _Session, _candles, _tickers
 
 H = 3600
@@ -26,11 +26,11 @@ def _routes(now):
 
 def _run(monkeypatch, capsys, argv):
     s = _Session(_routes(0))
-    monkeypatch.setattr(scan_crypto, "DeltaDataFetcher", lambda: dd.DeltaDataFetcher(session=s))
-    monkeypatch.setattr(scan_crypto, "DeltaOptionsAnalyzer", lambda: do.DeltaOptionsAnalyzer(session=s))
-    monkeypatch.setattr(scan_crypto.ScannerConfig, "WATCHLIST", ["BTCUSD", "XRPUSDT", "FOOUSD"])
+    monkeypatch.setattr(cli, "DeltaDataFetcher", lambda: dd.DeltaDataFetcher(session=s))
+    monkeypatch.setattr(cli, "DeltaOptionsAnalyzer", lambda: do.DeltaOptionsAnalyzer(session=s))
+    monkeypatch.setattr(cli.ScannerConfig, "WATCHLIST", ["BTCUSD", "XRPUSDT", "FOOUSD"])
     monkeypatch.setattr(sys, "argv", ["scan_crypto.py", *argv])
-    scan_crypto.run_fractal_scan()
+    cli.main()
     return s, capsys.readouterr().out
 
 
