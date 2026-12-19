@@ -1,10 +1,9 @@
 import argparse
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from delta_scanner import config
-from delta_scanner.market import DeltaDataFetcher, base_asset, resolve_symbol
-from delta_scanner.options import DeltaOptionsAnalyzer
+from delta_scanner import config, market, options
 from delta_scanner import indicators as ind
+from delta_scanner.client import DeltaAPIError, DeltaClient
 from delta_scanner.console import Colors, ConsoleUI
 
 
@@ -92,18 +91,20 @@ def main():
 
     ConsoleUI.header(f"DELTA FRACTAL SCANNER v20.6 {title_suffix}", "4-LEVEL ENGINE")
 
-    fetcher = DeltaDataFetcher()
-    opt_analyzer = DeltaOptionsAnalyzer()
+    client = DeltaClient()
+    option_tickers = None
 
     scan_results = []
 
     # Delta India's own perpetual list decides the names: a symbol it does not list is said, never a silent "No Data".
-    listed = fetcher.perpetual_symbols()
-    if not listed:
-        print(f"{ConsoleUI.LEFT_PAD}{Colors.YELLOW}Perpetual list unreadable ({fetcher.last_error}); scanning the watchlist as written{Colors.RESET}")
+    try:
+        listed = market.perpetual_symbols(client)
+    except DeltaAPIError as exc:
+        listed = set()
+        print(f"{ConsoleUI.LEFT_PAD}{Colors.YELLOW}Perpetual list unreadable ({exc}); scanning the watchlist as written{Colors.RESET}")
     watchlist = []
     for name in config.WATCHLIST:
-        sym = resolve_symbol(name, listed)
+        sym = market.resolve_symbol(name, listed)
         if sym is None:
             print(f"{ConsoleUI.LEFT_PAD}{name:<9} {Colors.DIM}Skipping (not listed on Delta India){Colors.RESET}")
         elif sym not in watchlist:
@@ -112,32 +113,40 @@ def main():
     for symbol in watchlist:
         try:
             # 1. Fetch Data
-            d_ltf, d_mtf, d_pri, d_htf = (
-                fetcher.get_historical_data(symbol, resolution, count, backtest_ts)
-                for resolution, count in config.TIMEFRAMES.values()
-            )
+            try:
+                d_ltf, d_mtf, d_pri, d_htf = (
+                    market.fetch_candles(client, symbol, resolution, count, backtest_ts)
+                    for resolution, count in config.TIMEFRAMES.values()
+                )
+            except DeltaAPIError as exc:
+                print(f"{ConsoleUI.LEFT_PAD}{symbol:<9} {Colors.DIM}Skipping (No Data: {exc}){Colors.RESET}")
+                continue
 
             if d_ltf.empty or d_pri.empty:
-                print(f"{ConsoleUI.LEFT_PAD}{symbol:<9} {Colors.DIM}Skipping (No Data: {fetcher.last_error}){Colors.RESET}")
+                print(f"{ConsoleUI.LEFT_PAD}{symbol:<9} {Colors.DIM}Skipping (No Data: no closed candles){Colors.RESET}")
                 continue
 
             # 2. Options Analysis (live only: Delta serves no historical chain, so a backtest would read today's OI)
-            base_sym = base_asset(symbol)
-            opt_data = None
+            opt_read = None
             if backtest_ts is None:
-                pct_chg = (d_ltf['close'].iloc[-1] - d_ltf['open'].iloc[-1]) / d_ltf['open'].iloc[-1]
-                opt_data = opt_analyzer.analyze_options_confluence(base_sym, d_ltf['close'].iloc[-1], pct_chg)
+                if option_tickers is None:
+                    try:
+                        option_tickers = options.fetch_option_tickers(client)
+                    except DeltaAPIError as exc:
+                        option_tickers = []
+                        print(f"{ConsoleUI.LEFT_PAD}{Colors.YELLOW}Option chain unreadable ({exc}); scanning without it{Colors.RESET}")
+                last = d_ltf.iloc[-1]
+                pct_chg = (last['close'] - last['open']) / last['open']
+                opt_read = options.read_options(option_tickers, market.base_asset(symbol), last['close'], pct_chg)
 
             opt_code = "N"
             opt_score = 0
-            if opt_data:
-                sent = opt_data.get('overall_sentiment', 'NEUTRAL')
-                if sent == 'BULLISH':
-                    opt_code = "B+" if opt_data.get('has_confluence') else "B"
-                    opt_score = 1
-                elif sent == 'BEARISH':
-                    opt_code = "S-" if opt_data.get('has_confluence') else "S"
-                    opt_score = -1
+            if opt_read and opt_read.score > 0:
+                opt_code = "B+" if opt_read.confluence else "B"
+                opt_score = 1
+            elif opt_read and opt_read.score < 0:
+                opt_code = "S-" if opt_read.confluence else "S"
+                opt_score = -1
 
             # 3. Technical Calculations
             t_ltf = get_trend_state(d_ltf)

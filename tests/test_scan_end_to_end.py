@@ -1,65 +1,82 @@
-"""The whole scan against a fake Delta India API: names resolve against the perpetual list, every timeframe is fetched by `time`,
-BTC reaches the options leg (it was mangled to 'BC'), and a backtest never reads the live option chain."""
+"""The whole scan, run against a fake Delta API."""
 import sys
 from datetime import datetime, timezone
 
-from delta_scanner import cli, config
-from delta_scanner import market as dd
-from delta_scanner import options as do
-from tests.test_delta_api_contract import _Session, _candles, _tickers
+from delta_scanner import cli, config, market
+from delta_scanner.client import DeltaClient
+from tests.fakes import FakeSession, ok, option_tickers, rising_candles
 
-H = 3600
-
-
-def _routes(now):
-    def candles(p):
-        step = dd.RESOLUTION_MINUTES[p["resolution"]] * 60
-        n = (p["end"] - p["start"]) // step
-        return {"success": True, "result": _candles(p["start"], n, step)}
-
-    def tickers(p):
-        if p.get("contract_types") == "perpetual_futures":
-            return {"success": True, "result": [{"symbol": "BTCUSD"}, {"symbol": "XRPUSD"}]}
-        return {"success": True, "result": _tickers()}
-    return {"/v2/history/candles": candles, "/v2/tickers": tickers}
+CANDLES = "/v2/history/candles"
+TICKERS = "/v2/tickers"
 
 
-def _run(monkeypatch, capsys, argv, routes=None):
-    s = _Session(routes or _routes(0))
-    monkeypatch.setattr(cli, "DeltaDataFetcher", lambda: dd.DeltaDataFetcher(session=s))
-    monkeypatch.setattr(cli, "DeltaOptionsAnalyzer", lambda: do.DeltaOptionsAnalyzer(session=s))
+def candle_count(params):
+    step = market.RESOLUTION_MINUTES[params["resolution"]] * 60
+    return (params["end"] - params["start"]) // step, step
+
+
+def rising(params):
+    count, step = candle_count(params)
+    return ok(rising_candles(params["start"], count, step))
+
+
+def flat(params):
+    count, step = candle_count(params)
+    return ok([
+        {"time": params["start"] + i * step, "open": 100, "high": 100, "low": 100, "close": 100, "volume": 5}
+        for i in range(count)
+    ])
+
+
+def tickers(params):
+    if params.get("contract_types") == "perpetual_futures":
+        return ok([{"symbol": "BTCUSD"}, {"symbol": "XRPUSD"}])
+    return ok(option_tickers())
+
+
+def run_scan(monkeypatch, capsys, argv=(), candles=rising):
+    session = FakeSession({CANDLES: candles, TICKERS: tickers})
+    monkeypatch.setattr(cli, "DeltaClient", lambda: DeltaClient(session=session, backoff=0))
     monkeypatch.setattr(config, "WATCHLIST", ["BTCUSD", "XRPUSDT", "FOOUSD"])
-    monkeypatch.setattr(sys, "argv", ["scan_crypto.py", *argv])
+    monkeypatch.setattr(sys, "argv", ["delta-scanner", *argv])
     cli.main()
-    return s, capsys.readouterr().out
+    return session, capsys.readouterr().out
 
 
-def test_live_scan_resolves_names_and_reads_the_btc_chain(monkeypatch, capsys):
-    s, out = _run(monkeypatch, capsys, [])
+def test_live_scan_resolves_names_and_reads_the_option_chain(monkeypatch, capsys):
+    session, out = run_scan(monkeypatch, capsys)
+
     assert "FOOUSD" in out and "not listed on Delta India" in out
     assert "Error" not in out and "No Data" not in out
-    syms = {c[1].get("symbol") for c in s.calls if c[0].endswith("/v2/history/candles")}
-    assert syms == {"BTCUSD", "XRPUSD"}
-    assert any(c[1].get("contract_types") == "call_options,put_options" for c in s.calls)
+    assert {p["symbol"] for p in session.params_for(CANDLES)} == {"BTCUSD", "XRPUSD"}
+    # one chain call covers every symbol
+    chain_calls = [p for p in session.params_for(TICKERS) if p["contract_types"] != "perpetual_futures"]
+    assert len(chain_calls) == 1
 
 
-def test_backtest_uses_closed_candles_and_no_live_chain(monkeypatch, capsys):
-    s, out = _run(monkeypatch, capsys, ["--time", "2026-11-20 10:00"])
+def test_as_of_run_stops_at_the_given_time_and_skips_options(monkeypatch, capsys):
+    session, out = run_scan(monkeypatch, capsys, ["--time", "2026-11-20 10:00"])
+
     assert "BACKTEST" in out and "Asia/Kolkata" in out and "Error" not in out
-    assert not any(c[1].get("contract_types") == "call_options,put_options" for c in s.calls)
-    ends = {c[1]["end"] for c in s.calls if c[0].endswith("/v2/history/candles")}
-    assert ends == {int(datetime(2026, 11, 20, 4, 30, tzinfo=timezone.utc).timestamp())}       # 10:00 IST = 04:30 UTC
+    assert all(p["contract_types"] == "perpetual_futures" for p in session.params_for(TICKERS))
+    # 10:00 IST is 04:30 UTC
+    expected = int(datetime(2026, 11, 20, 4, 30, tzinfo=timezone.utc).timestamp())
+    assert {p["end"] for p in session.params_for(CANDLES)} == {expected}
 
 
-def test_flat_candles_give_a_row_without_levels_instead_of_an_error(monkeypatch, capsys):
-    def flat(p):
-        step = dd.RESOLUTION_MINUTES[p["resolution"]] * 60
-        n = (p["end"] - p["start"]) // step
-        rows = [{"time": p["start"] + i * step, "open": 100, "high": 100, "low": 100, "close": 100, "volume": 5}
-                for i in range(n)]
-        return {"success": True, "result": rows}
+def test_flat_candles_give_a_row_without_levels(monkeypatch, capsys):
+    _, out = run_scan(monkeypatch, capsys, ["--time", "2026-11-20 10:00"], candles=flat)
 
-    routes = dict(_routes(0), **{"/v2/history/candles": flat})
-    _, out = _run(monkeypatch, capsys, ["--time", "2026-11-20 10:00"], routes)
     assert "Error" not in out and "division" not in out
     assert "BTCUSD" in out and "E:" not in out
+
+
+def test_a_symbol_whose_candles_fail_is_skipped_not_fatal(monkeypatch, capsys):
+    def btc_only(params):
+        if params["symbol"] != "BTCUSD":
+            return {"success": False, "error": "unavailable"}
+        return rising(params)
+
+    _, out = run_scan(monkeypatch, capsys, candles=btc_only)
+    assert "XRPUSD" in out and "No Data" in out and "unavailable" in out
+    assert "Error" not in out
