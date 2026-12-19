@@ -14,7 +14,7 @@ from typing import Iterable, Optional, Set
 import pandas as pd
 import requests
 
-from delta_scanner.config_crypto import DeltaConfig
+from delta_scanner import config
 
 RESOLUTION_MINUTES = {"1m": 1, "3m": 3, "5m": 5, "15m": 15, "30m": 30, "1h": 60, "2h": 120, "4h": 240, "6h": 360,
                       "1d": 1440, "1w": 10080}
@@ -55,9 +55,9 @@ def candles_to_frame(rows: Iterable[dict], resolution: str, as_of: int) -> pd.Da
 
 class DeltaDataFetcher:
     def __init__(self, base_url: Optional[str] = None, session: Optional[requests.Session] = None, timeout_s: float = 15.0):
-        self.base_url = (base_url or DeltaConfig.BASE_URL).rstrip("/")
+        self.base_url = (base_url or config.BASE_URL).rstrip("/")
         self.session = session or requests.Session()
-        self.headers = {"Accept": "application/json", "User-Agent": DeltaConfig.USER_AGENT}
+        self.headers = {"Accept": "application/json", "User-Agent": config.USER_AGENT}
         self.timeout_s = timeout_s
         self.last_error = ""
 

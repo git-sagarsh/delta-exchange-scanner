@@ -1,7 +1,7 @@
 import argparse
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from delta_scanner.config_crypto import ScannerConfig
+from delta_scanner import config
 from delta_scanner.market import DeltaDataFetcher, base_asset, resolve_symbol
 from delta_scanner.options import DeltaOptionsAnalyzer
 from delta_scanner.indicators import (
@@ -11,20 +11,11 @@ from delta_scanner.indicators import (
 )
 from delta_scanner.console import Colors, ConsoleUI
 
-# ==============================================================================
-# CONFIGURATION
-# ==============================================================================
-RISK_REWARD_TARGET = 2.5
-ATR_SL_MULTIPLIER = 1.5
-KELLY_FRACTION = 0.25
-MAX_RISK_PER_TRADE = 5.0
-DEFAULT_WIN_RATE = 0.45
-
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description='Delta 4-Level Fractal Scanner')
     parser.add_argument('--time', type=str, default=None,
-                        help=f'Backtest Time: "YYYY-MM-DD HH:MM" in {ScannerConfig.BACKTEST_TZ} (SCANNER_TZ); only candles closed by then are used')
+                        help=f'Backtest Time: "YYYY-MM-DD HH:MM" in {config.TIMEZONE} (SCANNER_TZ); only candles closed by then are used')
     return parser.parse_args()
 
 
@@ -75,11 +66,11 @@ def calculate_quality_score(metrics, align_score, context, signal_type, opt_scor
 
 def calculate_trade_params(price, atr, signal_type):
     if signal_type == "BUY":
-        sl = price - (ATR_SL_MULTIPLIER * atr)
-        tp = price + (RISK_REWARD_TARGET * ATR_SL_MULTIPLIER * atr)
+        sl = price - (config.ATR_STOP_MULT * atr)
+        tp = price + (config.REWARD_TO_RISK * config.ATR_STOP_MULT * atr)
     elif signal_type == "SELL":
-        sl = price + (ATR_SL_MULTIPLIER * atr)
-        tp = price - (RISK_REWARD_TARGET * ATR_SL_MULTIPLIER * atr)
+        sl = price + (config.ATR_STOP_MULT * atr)
+        tp = price - (config.REWARD_TO_RISK * config.ATR_STOP_MULT * atr)
     else:
         return 0, 0, 0, 0.0
     rr = abs(tp - price) / abs(price - sl) if abs(price - sl) > 0 else 0
@@ -91,14 +82,14 @@ def main():
     backtest_ts = None
     if args.time:
         try:
-            dt_obj = datetime.strptime(args.time, "%Y-%m-%d %H:%M").replace(tzinfo=ZoneInfo(ScannerConfig.BACKTEST_TZ))
+            dt_obj = datetime.strptime(args.time, "%Y-%m-%d %H:%M").replace(tzinfo=ZoneInfo(config.TIMEZONE))
             backtest_ts = int(dt_obj.timestamp())
-            title_suffix = f"[BACKTEST: {args.time} {ScannerConfig.BACKTEST_TZ}]"
+            title_suffix = f"[BACKTEST: {args.time} {config.TIMEZONE}]"
         except ValueError:
             print(f"{Colors.RED}❌ Date Error.{Colors.RESET}")
             return
     else:
-        title_suffix = datetime.now(ZoneInfo(ScannerConfig.BACKTEST_TZ)).strftime("%H:%M %Z")
+        title_suffix = datetime.now(ZoneInfo(config.TIMEZONE)).strftime("%H:%M %Z")
 
     ConsoleUI.header(f"DELTA FRACTAL SCANNER v20.6 {title_suffix}", "4-LEVEL ENGINE")
 
@@ -112,7 +103,7 @@ def main():
     if not listed:
         print(f"{ConsoleUI.LEFT_PAD}{Colors.YELLOW}Perpetual list unreadable ({fetcher.last_error}); scanning the watchlist as written{Colors.RESET}")
     watchlist = []
-    for name in ScannerConfig.WATCHLIST:
+    for name in config.WATCHLIST:
         sym = resolve_symbol(name, listed)
         if sym is None:
             print(f"{ConsoleUI.LEFT_PAD}{name:<9} {Colors.DIM}Skipping (not listed on Delta India){Colors.RESET}")
@@ -122,10 +113,10 @@ def main():
     for symbol in watchlist:
         try:
             # 1. Fetch Data
-            d_ltf = fetcher.get_historical_data(symbol, ScannerConfig.TF_LTF, 300, backtest_ts)
-            d_mtf = fetcher.get_historical_data(symbol, ScannerConfig.TF_MTF, 100, backtest_ts)
-            d_pri = fetcher.get_historical_data(symbol, ScannerConfig.TF_PRI, 100, backtest_ts)
-            d_htf = fetcher.get_historical_data(symbol, ScannerConfig.TF_HTF, 100, backtest_ts)
+            d_ltf, d_mtf, d_pri, d_htf = (
+                fetcher.get_historical_data(symbol, resolution, count, backtest_ts)
+                for resolution, count in config.TIMEFRAMES.values()
+            )
 
             if d_ltf.empty or d_pri.empty:
                 print(f"{ConsoleUI.LEFT_PAD}{symbol:<9} {Colors.DIM}Skipping (No Data: {fetcher.last_error}){Colors.RESET}")
@@ -134,11 +125,9 @@ def main():
             # 2. Options Analysis (live only: Delta serves no historical chain, so a backtest would read today's OI)
             base_sym = base_asset(symbol)
             opt_data = None
-            if backtest_ts is None and base_sym in ["BTC", "ETH", "SOL", "XRP", "BNB"]:
+            if backtest_ts is None:
                 pct_chg = (d_ltf['close'].iloc[-1] - d_ltf['open'].iloc[-1]) / d_ltf['open'].iloc[-1]
-                # Use getattr to prevent crash if method missing, returns None
-                if hasattr(opt_analyzer, 'analyze_options_confluence'):
-                    opt_data = opt_analyzer.analyze_options_confluence(base_sym, d_ltf['close'].iloc[-1], pct_chg)
+                opt_data = opt_analyzer.analyze_options_confluence(base_sym, d_ltf['close'].iloc[-1], pct_chg)
 
             opt_code = "N"
             opt_score = 0
@@ -164,7 +153,7 @@ def main():
             align_str = f" {raw_arrows}"
 
             price = d_ltf['close'].iloc[-1]
-            hurst = calculate_hurst(d_ltf['close']).value
+            hurst = calculate_hurst(d_ltf['close'])
             z_score = calculate_z_score(d_ltf, period=20)
             adx = calculate_adx(d_ltf)
             atr = calculate_atr(d_ltf)
@@ -244,9 +233,9 @@ def main():
 
             kelly = 0.0
             if sig_type != "NONE":
-                win_prob = DEFAULT_WIN_RATE + ((quality - 50) / 200)
+                win_prob = config.BASE_WIN_RATE + ((quality - 50) / 200)
                 k = (win_prob - ((1 - win_prob) / rr))
-                kelly = min(max(k * KELLY_FRACTION * 100, 0.0), MAX_RISK_PER_TRADE)
+                kelly = min(max(k * config.KELLY_FRACTION * 100, 0.0), config.MAX_RISK_PCT)
 
             # 6. Formatting & Coloring
             sig_disp = signal.replace("IMPULSE", "IMP").replace("INTRADAY", "DAY").replace("RESUME", "RES")

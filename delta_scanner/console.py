@@ -82,7 +82,6 @@ class ConsoleUI:
         c_ctx = Colors.RESET
         if "FVG" in context or "GRAB" in context: c_ctx = Colors.YELLOW
         elif "DRIVE" in context: c_ctx = Colors.CYAN
-        elif "SQUEEZE" in context: c_ctx = Colors.MAGENTA
 
         # 2. Construct Colored Strings
         s_sig = f"{c_sig}{signal}{Colors.RESET}"

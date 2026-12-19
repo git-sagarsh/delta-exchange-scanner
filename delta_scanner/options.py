@@ -13,7 +13,7 @@ from typing import Dict, List, Optional
 import pandas as pd
 import requests
 
-from delta_scanner.config_crypto import DeltaConfig
+from delta_scanner import config
 
 OPTION_SYMBOL = re.compile(r"^(?P<cp>[CP])-(?P<und>[A-Z0-9]+)-(?P<strike>\d+(?:\.\d+)?)-(?P<exp>\d{6})$")
 
@@ -63,9 +63,9 @@ def walls_from_chain(df: pd.DataFrame) -> Dict[str, float]:
 class DeltaOptionsAnalyzer:
     def __init__(self, base_url: Optional[str] = None, session: Optional[requests.Session] = None, timeout_s: float = 15.0,
                  cache_s: float = 60.0):
-        self.base_url = (base_url or DeltaConfig.BASE_URL).rstrip("/")
+        self.base_url = (base_url or config.BASE_URL).rstrip("/")
         self.session = session or requests.Session()
-        self.headers = {"Accept": "application/json", "User-Agent": DeltaConfig.USER_AGENT}
+        self.headers = {"Accept": "application/json", "User-Agent": config.USER_AGENT}
         self.timeout_s = timeout_s
         self.cache_s = cache_s
         self._cache: Optional[tuple] = None
