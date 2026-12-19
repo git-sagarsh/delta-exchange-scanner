@@ -30,6 +30,7 @@ dependencies = [
     "numpy>=1.24",
     "pandas>=2.0",
     "requests>=2.31",
+    "tzdata; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

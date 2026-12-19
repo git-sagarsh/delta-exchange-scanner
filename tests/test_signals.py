@@ -188,3 +188,10 @@ def test_an_open_drive_against_the_trade_does_not():
     setup = signals.analyse("BTCUSD", with_last_candle(frames(), 0.0, 0.6, -0.5))
     assert setup.trends == (1, 1, 1, 1)
     assert (setup.signal, setup.side, setup.context) == ("NEUTRAL", "NONE", "WAIT")
+
+
+def test_a_flat_hourly_trend_is_not_a_pullback():
+    # RESUME and SCALP need the hourly trend against the trade, not merely missing
+    assert signals.setup_kind((1, 1, 0, 1)) is None
+    assert signals.setup_kind((-1, -1, 0, 1)) is None
+    assert signals.setup_kind((1, 1, 1, 0)) == "INTRADAY"

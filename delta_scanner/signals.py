@@ -67,11 +67,11 @@ def setup_kind(trends):
         return None
     if abs(sum(trends)) == 4:
         return "IMPULSE"
-    if htf == ltf and htf != pri:
+    if htf == ltf and pri == -ltf:
         return "RESUME"
     if ltf == mtf == pri:
         return "INTRADAY"
-    if ltf == mtf and ltf != pri:
+    if ltf == mtf and pri == -ltf:
         return "SCALP"
     return None
 

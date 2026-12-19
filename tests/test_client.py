@@ -2,7 +2,7 @@ import pytest
 import requests
 
 from delta_scanner import client as client_module
-from delta_scanner.client import DeltaAPIError, DeltaClient
+from delta_scanner.client import DeltaAPIError, DeltaClient, DeltaUnreachable
 from tests.fakes import FakeReply, FakeSession, ok
 
 
@@ -70,3 +70,20 @@ def test_a_non_json_reply_is_an_api_error():
     session = FakeSession({"/v2/x": lambda p: FakeReply(ValueError("not json"))})
     with pytest.raises(DeltaAPIError, match="not JSON"):
         DeltaClient(session=session).get("/v2/x")
+
+
+def test_no_reply_at_all_is_reported_as_unreachable():
+    def dead(params):
+        raise requests.ConnectionError("refused")
+
+    session = FakeSession({"/v2/x": dead})
+    with pytest.raises(DeltaUnreachable, match="no reply from"):
+        DeltaClient(session=session, backoff=0).get("/v2/x")
+    assert len(session.calls) == 3
+
+
+def test_an_http_error_is_not_unreachable():
+    session = FakeSession({"/v2/x": lambda params: FakeReply({}, status=403)})
+    with pytest.raises(DeltaAPIError) as caught:
+        DeltaClient(session=session, backoff=0).get("/v2/x")
+    assert not isinstance(caught.value, DeltaUnreachable)

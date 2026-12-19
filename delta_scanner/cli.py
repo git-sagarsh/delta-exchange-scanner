@@ -6,10 +6,11 @@ import os
 import sys
 from dataclasses import asdict
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
+from itertools import chain
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from delta_scanner import __version__, config
-from delta_scanner.client import DeltaClient
+from delta_scanner.client import DeltaClient, DeltaUnreachable
 from delta_scanner.report import Console
 from delta_scanner.scanner import Skipped, scan
 from delta_scanner.signals import ROLES
@@ -76,7 +77,22 @@ def _enable_windows_colors():
         pass
 
 
+def _check_time_zone():
+    try:
+        ZoneInfo(config.TIMEZONE)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise SystemExit(
+            f"delta-scanner: SCANNER_TZ is {config.TIMEZONE!r}, which is not a time zone name like Asia/Kolkata"
+        ) from None
+
+
 def _print_table(results, as_of, color):
+    """Print the table as rows arrive. Returns how many symbols were scanned."""
+    # Read the first result before printing anything, so a dead connection gives one
+    # error line and not an empty table.
+    first = next(results, None)
+    results = chain([] if first is None else [first], results)
+
     zone = ZoneInfo(config.TIMEZONE)
     if as_of is None:
         when = datetime.now(zone).strftime("%H:%M %Z")
@@ -95,6 +111,7 @@ def _print_table(results, as_of, color):
             setups.append(item)
             console.row(item)
     console.footer(setups)
+    return len(setups)
 
 
 def _print_json(results, as_of):
@@ -113,18 +130,25 @@ def _print_json(results, as_of):
         "setups": setups,
         "skipped": skipped,
     }, indent=2))
+    return len(setups)
 
 
 def main(argv=None):
+    """Exit status: 0 if at least one symbol was scanned, 1 if none was, 2 for bad arguments."""
+    _check_time_zone()
     args = parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
 
     results = scan(DeltaClient(), names=args.symbols, as_of=args.as_of)
-    if args.json:
-        _print_json(results, args.as_of)
-    else:
-        _print_table(results, args.as_of, _use_color(args))
-    return 0
+    try:
+        if args.json:
+            scanned = _print_json(results, args.as_of)
+        else:
+            scanned = _print_table(results, args.as_of, _use_color(args))
+    except DeltaUnreachable as exc:
+        print(f"delta-scanner: {exc}. Check your connection, and DELTA_BASE_URL if you set it.", file=sys.stderr)
+        return 1
+    return 0 if scanned else 1
 
 
 if __name__ == "__main__":

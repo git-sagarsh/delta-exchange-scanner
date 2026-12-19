@@ -13,6 +13,10 @@ class DeltaAPIError(RuntimeError):
     """The API could not be reached, or it answered with an error."""
 
 
+class DeltaUnreachable(DeltaAPIError):
+    """No reply at all: no network, a wrong host, a proxy or firewall in the way."""
+
+
 class DeltaClient:
     def __init__(self, base_url=None, session=None, timeout=15.0, retries=2, backoff=1.0):
         self.base_url = (base_url or config.BASE_URL).rstrip("/")
@@ -26,17 +30,21 @@ class DeltaClient:
         """GET `path` and return the `result` field of the reply.
 
         Rate limits, server errors and dropped connections are retried a couple of times;
-        anything else raises DeltaAPIError straight away.
+        anything else raises DeltaAPIError straight away. If the last attempt got no reply at
+        all the error is a DeltaUnreachable.
         """
         url = f"{self.base_url}{path}"
         error = f"{path}: no attempt made"
+        answered = False
         for attempt in range(self.retries + 1):
             wait = self.backoff * 2 ** attempt
             try:
                 reply = self.session.get(url, params=params, headers=self.headers, timeout=self.timeout)
             except requests.RequestException as exc:
-                error = f"{path}: {type(exc).__name__}"
+                error = f"no reply from {self.base_url} ({type(exc).__name__})"
+                answered = False
             else:
+                answered = True
                 if reply.status_code == 200:
                     return self._result(path, reply)
                 error = f"HTTP {reply.status_code} on {path}"
@@ -45,7 +53,7 @@ class DeltaClient:
                 wait = self._rate_limit_wait(reply) or wait
             if attempt < self.retries:
                 time.sleep(min(wait, _MAX_WAIT_S))
-        raise DeltaAPIError(error)
+        raise DeltaAPIError(error) if answered else DeltaUnreachable(error)
 
     @staticmethod
     def _rate_limit_wait(reply):

@@ -3,7 +3,7 @@ import logging
 from dataclasses import dataclass
 
 from delta_scanner import config, market, options, signals
-from delta_scanner.client import DeltaAPIError
+from delta_scanner.client import DeltaAPIError, DeltaUnreachable
 
 log = logging.getLogger(__name__)
 
@@ -18,6 +18,8 @@ def resolve_watchlist(client, names):
     """Split `names` into the symbols the exchange lists and the names it doesn't know."""
     try:
         listed = market.perpetual_symbols(client)
+    except DeltaUnreachable:
+        raise
     except DeltaAPIError as exc:
         log.warning("could not read the perpetual list (%s); using the watchlist as written", exc)
         listed = set()
@@ -35,6 +37,8 @@ def resolve_watchlist(client, names):
 def _option_tickers(client):
     try:
         return options.fetch_option_tickers(client)
+    except DeltaUnreachable:
+        raise
     except DeltaAPIError as exc:
         log.warning("could not read the option chain (%s); scanning without it", exc)
         return []
@@ -46,10 +50,13 @@ def scan(client, names=None, as_of=None):
     `as_of` (epoch seconds) replays the scan at a past moment, using only candles that had
     closed by then. The exchange serves no historical option chain, so an as-of scan runs
     without the options read rather than borrowing today's.
+
+    Raises DeltaUnreachable if the exchange stops answering. Carrying on would only repeat
+    the same timeout for every remaining symbol.
     """
     symbols, unknown = resolve_watchlist(client, names or config.WATCHLIST)
     for name in unknown:
-        yield Skipped(name, "not listed on Delta India")
+        yield Skipped(name, "not a listed perpetual")
 
     tickers = None
     for symbol in symbols:
@@ -58,6 +65,8 @@ def scan(client, names=None, as_of=None):
                 role: market.fetch_candles(client, symbol, resolution, count, as_of)
                 for role, (resolution, count) in config.TIMEFRAMES.items()
             }
+        except DeltaUnreachable:
+            raise
         except DeltaAPIError as exc:
             yield Skipped(symbol, f"no data ({exc})")
             continue

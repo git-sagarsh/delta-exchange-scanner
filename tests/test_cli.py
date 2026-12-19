@@ -3,6 +3,7 @@ import json
 from datetime import datetime, timezone
 
 import pytest
+import requests
 
 from delta_scanner import cli, config, market
 from delta_scanner.client import DeltaClient
@@ -47,7 +48,7 @@ def run_scan(monkeypatch, capsys, argv=(), candles=rising, chain=tickers):
 def test_live_scan_resolves_names_and_reads_the_option_chain(monkeypatch, capsys):
     session, out = run_scan(monkeypatch, capsys)
 
-    assert "FOOUSD    not listed on Delta India" in out
+    assert "FOOUSD    not a listed perpetual" in out
     assert "no data" not in out
     assert {p["symbol"] for p in session.params_for(CANDLES)} == {"BTCUSD", "XRPUSD"}
     # one chain call covers every symbol
@@ -111,7 +112,7 @@ def test_json_output(monkeypatch, capsys):
     data = json.loads(out)
 
     assert data["as_of"] is None
-    assert data["skipped"] == [{"symbol": "FOOUSD", "reason": "not listed on Delta India"}]
+    assert data["skipped"] == [{"symbol": "FOOUSD", "reason": "not a listed perpetual"}]
     assert [s["symbol"] for s in data["setups"]] == ["BTCUSD", "XRPUSD"]
     btc = data["setups"][0]
     assert set(btc["trends"]) == {"ltf", "mtf", "pri", "htf"}
@@ -138,3 +139,49 @@ def test_colour_is_off_when_asked_or_when_not_a_terminal(monkeypatch):
     monkeypatch.delenv("NO_COLOR")
     monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: False, raising=False)
     assert not cli._use_color(cli.parse_args([]))
+
+
+def dead(params):
+    raise requests.ConnectionError("refused")
+
+
+def test_an_unreachable_exchange_is_one_error_line_and_exit_1(monkeypatch, capsys):
+    session = FakeSession({CANDLES: dead, TICKERS: dead})
+    monkeypatch.setattr(cli, "DeltaClient", lambda: DeltaClient(session=session, backoff=0))
+
+    assert cli.main([]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "no reply from" in captured.err and "DELTA_BASE_URL" in captured.err
+    # gave up after the first request's retries, not once per symbol
+    assert len(session.calls) == 3
+
+
+def test_losing_the_exchange_mid_scan_stops_the_scan(monkeypatch, capsys):
+    def btc_then_dead(params):
+        if params["symbol"] != "BTCUSD":
+            raise requests.ConnectionError("reset")
+        return rising(params)
+
+    session = FakeSession({CANDLES: btc_then_dead, TICKERS: tickers})
+    monkeypatch.setattr(cli, "DeltaClient", lambda: DeltaClient(session=session, backoff=0))
+    monkeypatch.setattr(config, "WATCHLIST", ["BTCUSD", "XRPUSD"])
+
+    assert cli.main([]) == 1
+    captured = capsys.readouterr()
+    assert any(line.startswith("BTCUSD") for line in captured.out.splitlines())
+    assert "no reply from" in captured.err
+
+
+def test_exit_status_is_1_when_nothing_could_be_scanned(monkeypatch, capsys):
+    session = FakeSession({CANDLES: rising, TICKERS: tickers})
+    monkeypatch.setattr(cli, "DeltaClient", lambda: DeltaClient(session=session, backoff=0))
+
+    assert cli.main(["--symbols", "FOOUSD"]) == 1
+    assert "FOOUSD    not a listed perpetual" in capsys.readouterr().out
+
+
+def test_a_bad_time_zone_setting_is_explained(monkeypatch):
+    monkeypatch.setattr(config, "TIMEZONE", "Mars/Olympus")
+    with pytest.raises(SystemExit, match="SCANNER_TZ is 'Mars/Olympus'"):
+        cli.main([])
