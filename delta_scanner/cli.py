@@ -65,6 +65,9 @@ def calculate_quality_score(metrics, align_score, context, signal_type, opt_scor
 
 
 def calculate_trade_params(price, atr, signal_type):
+    # No ATR (flat or too few candles) means there is no stop distance to build levels from.
+    if not atr > 0:
+        return 0, 0, 0, 0.0
     if signal_type == "BUY":
         sl = price - (config.ATR_STOP_MULT * atr)
         tp = price + (config.REWARD_TO_RISK * config.ATR_STOP_MULT * atr)
@@ -231,8 +234,9 @@ def main():
             quality = calculate_quality_score(metrics_dict, align_score, context, sig_type, opt_score)
             entry, sl, tp, rr = calculate_trade_params(price, atr, sig_type)
 
+            has_levels = sig_type != "NONE" and rr > 0
             kelly = 0.0
-            if sig_type != "NONE":
+            if has_levels:
                 win_prob = config.BASE_WIN_RATE + ((quality - 50) / 200)
                 k = (win_prob - ((1 - win_prob) / rr))
                 kelly = min(max(k * config.KELLY_FRACTION * 100, 0.0), config.MAX_RISK_PCT)
@@ -263,7 +267,7 @@ def main():
 
             lvl_str = "-"
             risk_str = "-"
-            if sig_type != "NONE":
+            if has_levels:
                 lvl_str = f"E:{entry:.2f} S:{sl:.2f} T:{tp:.2f}"
                 risk_str = f"K:{kelly:.1f}%"
 
@@ -275,7 +279,7 @@ def main():
                 'quality': quality,
                 'risk': risk_str,
                 'levels': lvl_str,
-                'trade_active': sig_type != "NONE"
+                'trade_active': has_levels
             })
 
             ConsoleUI.format_row(symbol, sig_disp, ctx_label, align_str, quality, met_str, lvl_str, risk_str)

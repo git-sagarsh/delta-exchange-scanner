@@ -24,8 +24,8 @@ def _routes(now):
     return {"/v2/history/candles": candles, "/v2/tickers": tickers}
 
 
-def _run(monkeypatch, capsys, argv):
-    s = _Session(_routes(0))
+def _run(monkeypatch, capsys, argv, routes=None):
+    s = _Session(routes or _routes(0))
     monkeypatch.setattr(cli, "DeltaDataFetcher", lambda: dd.DeltaDataFetcher(session=s))
     monkeypatch.setattr(cli, "DeltaOptionsAnalyzer", lambda: do.DeltaOptionsAnalyzer(session=s))
     monkeypatch.setattr(config, "WATCHLIST", ["BTCUSD", "XRPUSDT", "FOOUSD"])
@@ -49,3 +49,17 @@ def test_backtest_uses_closed_candles_and_no_live_chain(monkeypatch, capsys):
     assert not any(c[1].get("contract_types") == "call_options,put_options" for c in s.calls)
     ends = {c[1]["end"] for c in s.calls if c[0].endswith("/v2/history/candles")}
     assert ends == {int(datetime(2026, 11, 20, 4, 30, tzinfo=timezone.utc).timestamp())}       # 10:00 IST = 04:30 UTC
+
+
+def test_flat_candles_give_a_row_without_levels_instead_of_an_error(monkeypatch, capsys):
+    def flat(p):
+        step = dd.RESOLUTION_MINUTES[p["resolution"]] * 60
+        n = (p["end"] - p["start"]) // step
+        rows = [{"time": p["start"] + i * step, "open": 100, "high": 100, "low": 100, "close": 100, "volume": 5}
+                for i in range(n)]
+        return {"success": True, "result": rows}
+
+    routes = dict(_routes(0), **{"/v2/history/candles": flat})
+    _, out = _run(monkeypatch, capsys, ["--time", "2026-11-20 10:00"], routes)
+    assert "Error" not in out and "division" not in out
+    assert "BTCUSD" in out and "E:" not in out
