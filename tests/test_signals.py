@@ -126,7 +126,13 @@ def test_options_agreeing_add_to_quality():
 def test_price_far_from_vwap_is_not_chased():
     # the hourly frame has run 10% in 100 candles, so price is well above its VWAP
     setup = signals.analyse("BTCUSD", frames(pri=0.1))
-    assert setup.side == "NONE" and setup.context == "WAIT"
+    assert setup.side == "NONE" and setup.context == "VWAP_FAR"
+
+
+def test_a_held_back_setup_never_keeps_a_go_ahead_context():
+    # an open drive would normally read OHL_DRIVE, but the trade is not on
+    setup = signals.analyse("BTCUSD", with_last_candle(frames(pri=0.1), 0.6, 0.0, 0.5))
+    assert setup.side == "NONE" and setup.context == "VWAP_FAR"
 
 
 def test_mixed_trends_give_nothing():

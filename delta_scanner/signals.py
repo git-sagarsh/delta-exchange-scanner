@@ -29,7 +29,7 @@ class Setup:
     symbol: str
     signal: str             # IMPULSE_BUY, RESUME_SELL, SWEEP_BUY ... or NEUTRAL
     side: str               # BUY, SELL or NONE
-    context: str            # WAIT, GO, FVG_TEST, OHL_DRIVE, EXTENDED, OPT_DIV, LIQ_GRAB
+    context: str            # GO, FVG_TEST, OHL_DRIVE, LIQ_GRAB; or WAIT, EXTENDED, OPT_DIV, VWAP_FAR
     quality: int            # 0..99
     trends: tuple           # +1 / -1 / 0 for ltf, mtf, pri, htf
     price: float
@@ -180,6 +180,8 @@ def analyse(symbol, frames, option_read=None):
             context = "EXTENDED"
         elif not options_ok:
             context = "OPT_DIV"
+        elif stretched:
+            context = "VWAP_FAR"
 
     if sweep:
         side = "BUY" if sweep == 1 else "SELL"
