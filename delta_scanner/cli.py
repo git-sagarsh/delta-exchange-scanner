@@ -104,7 +104,7 @@ def _print_json(results, as_of):
             skipped.append(asdict(item))
         else:
             row = asdict(item)
-            row["trends"] = dict(zip(ROLES, item.trends))
+            row["trends"] = dict(zip(ROLES, item.trends, strict=True))
             setups.append(row)
     print(json.dumps({
         "version": __version__,

@@ -45,8 +45,9 @@ def hurst(close: pd.Series) -> float:
     if len(points) < 2:
         return 0.5
 
-    lags, rs = zip(*points)
-    slope = np.polyfit(np.log(lags), np.log(rs), 1)[0]
+    lags = [lag for lag, _ in points]
+    ranges = [rs for _, rs in points]
+    slope = np.polyfit(np.log(lags), np.log(ranges), 1)[0]
     return round(max(0.0, min(1.0, float(slope))), 3)
 
 

@@ -7,7 +7,7 @@ from delta_scanner import indicators as ind
 
 def frame(rows):
     """rows of (open, high, low, close[, volume]) -> candle frame"""
-    data = [(o, h, l, c, v[0] if v else 10.0) for o, h, l, c, *v in rows]
+    data = [(o, h, low, c, v[0] if v else 10.0) for o, h, low, c, *v in rows]
     return pd.DataFrame(data, columns=["open", "high", "low", "close", "volume"])
 
 

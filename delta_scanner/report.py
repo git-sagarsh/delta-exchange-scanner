@@ -83,7 +83,7 @@ class Console:
         print(text, file=self.out)
 
     def _join(self, cells):
-        padded = [_pad(cell, width) for cell, (_, width) in zip(cells, _COLUMNS)]
+        padded = [_pad(cell, width) for cell, (_, width) in zip(cells, _COLUMNS, strict=True)]
         plain, barred = padded[:-_BARRED], padded[-_BARRED:]
         return " | ".join([" ".join(plain)] + barred)
 
