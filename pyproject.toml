@@ -1,12 +1,31 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "delta-exchange-scanner"
 dynamic = ["version"]
 description = "Multi-timeframe crypto perpetuals scanner for Delta Exchange India"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Shashikant Sagar" }]
 requires-python = ">=3.10"
+keywords = [
+    "delta-exchange", "crypto", "perpetual-futures", "scanner", "trading",
+    "technical-analysis", "options", "open-interest", "bitcoin",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Financial :: Investment",
+]
 dependencies = [
     "numpy>=1.24",
     "pandas>=2.0",
@@ -15,6 +34,11 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[project.urls]
+Repository = "https://github.com/git-sagarsh/delta-exchange-scanner"
+Issues = "https://github.com/git-sagarsh/delta-exchange-scanner/issues"
+Changelog = "https://github.com/git-sagarsh/delta-exchange-scanner/blob/main/CHANGELOG.md"
 
 [project.scripts]
 delta-scanner = "delta_scanner.cli:main"

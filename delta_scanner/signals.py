@@ -11,8 +11,9 @@ How the four trends line up picks the kind of setup:
     SCALP      ltf and mtf agree, pri is against them
 
 A setup becomes a signal when price is not already stretched (z-score, VWAP), the last
-candle closed in the right half of its range, and the option chain does not lean the other
-way. A liquidity sweep is a signal in its own right and overrides all of that.
+candle closed in the right part of its range or a gap or open drive stands in for that, and
+the option chain does not lean the other way. A liquidity sweep is a signal in its own right
+and overrides all of that.
 """
 from dataclasses import dataclass
 from typing import Optional
@@ -118,7 +119,8 @@ def kelly_risk_pct(quality):
     """Quarter-Kelly risk for a 2.5R trade, capped at MAX_RISK_PCT.
 
     The win rate is a guess, not a measurement: 45% at quality 50, moving half a point per
-    quality point. Treat the number as a relative weight between setups.
+    quality point. With these constants the cap is reached from quality 46 upwards, so nearly
+    every signal shows the cap.
     """
     win = config.BASE_WIN_RATE + (quality - 50) / 200
     edge = win - (1 - win) / config.REWARD_TO_RISK
