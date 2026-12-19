@@ -152,3 +152,33 @@ def test_flat_candles_have_no_levels():
                         columns=["open", "high", "low", "close", "volume"])
     setup = signals.analyse("BTCUSD", {role: flat for role in signals.ROLES})
     assert not setup.has_levels and setup.risk_pct == 0.0
+
+
+def test_price_sitting_on_its_mean_has_no_trend():
+    assert signals.trend(candles(30, 0.0)) == 0
+
+
+def test_no_setup_without_a_trend_on_the_entry_timeframe():
+    assert signals.setup_kind((0, 0, 1, 0)) is None
+    assert signals.setup_kind((0, 0, -1, 1)) is None
+    assert signals.setup_kind((0, 0, 0, 0)) is None
+
+
+def with_last_candle(data, open_to_high, open_to_low, open_to_close):
+    ltf = data["ltf"]
+    start = ltf["open"].iloc[-1]
+    ltf.iloc[-1] = [start, start + open_to_high, start - open_to_low, start + open_to_close, 10.0]
+    return data
+
+
+def test_an_open_drive_in_the_trade_direction_confirms_it():
+    # opens on its low; the close is weak but the drive stands in for it
+    setup = signals.analyse("BTCUSD", with_last_candle(frames(), 0.6, 0.0, 0.1))
+    assert (setup.signal, setup.context) == ("IMPULSE_BUY", "OHL_DRIVE")
+
+
+def test_an_open_drive_against_the_trade_does_not():
+    # opens on its high and sells off: that is no reason to buy
+    setup = signals.analyse("BTCUSD", with_last_candle(frames(), 0.0, 0.6, -0.5))
+    assert setup.trends == (1, 1, 1, 1)
+    assert (setup.signal, setup.side, setup.context) == ("NEUTRAL", "NONE", "WAIT")

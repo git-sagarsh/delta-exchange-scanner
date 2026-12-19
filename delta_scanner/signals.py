@@ -49,20 +49,24 @@ class Setup:
 
 
 def trend(df):
-    """+1 above the 20-candle mean, -1 below it, 0 when there are fewer than 20 candles."""
+    """+1 above the 20-candle mean, -1 below it, 0 on it or with fewer than 20 candles."""
     if len(df) < 20:
         return 0
     close = df["close"]
-    return 1 if close.iloc[-1] > close.rolling(20).mean().iloc[-1] else -1
+    last, mean = close.iloc[-1], close.rolling(20).mean().iloc[-1]
+    return int(last > mean) - int(last < mean)
 
 
 def setup_kind(trends):
     ltf, mtf, pri, htf = trends
+    if ltf == 0:
+        # Every setup trades in the direction of the entry timeframe.
+        return None
     if abs(sum(trends)) == 4:
         return "IMPULSE"
     if htf == ltf and htf != pri:
         return "RESUME"
-    if ltf == mtf == pri and ltf != 0:
+    if ltf == mtf == pri:
         return "INTRADAY"
     if ltf == mtf and ltf != pri:
         return "SCALP"
@@ -146,8 +150,8 @@ def analyse(symbol, frames, option_read=None):
 
     kind = setup_kind(trends)
     if kind:
-        with_gap = gap != 0 and gap == direction
-        with_drive = drive != 0
+        with_gap = gap == direction
+        with_drive = drive == direction
         if with_gap:
             context = "FVG_TEST"
         if with_drive:
@@ -163,7 +167,7 @@ def analyse(symbol, frames, option_read=None):
             pressure_ok = pressure < 1 - min_pressure
         # A gap or an open drive is confirmation enough without a strong close.
         pressure_ok = pressure_ok or with_gap or with_drive
-        options_ok = not (direction == 1 and option_score < 0) and not (direction == -1 and option_score > 0)
+        options_ok = option_score != -direction
 
         if z_ok and pressure_ok and options_ok and not stretched:
             side = "BUY" if direction == 1 else "SELL"
