@@ -2,6 +2,11 @@
 
 Bug reports, questions and pull requests are all welcome.
 
+Looking for somewhere to start? The issues marked
+[good first issue](https://github.com/git-sagarsh/delta-exchange-scanner/labels/good%20first%20issue)
+are small, self-contained, and say which file to look in. Comment on one before you start so two
+people don't do the same work.
+
 ## Reporting a problem
 
 Open an issue and include:

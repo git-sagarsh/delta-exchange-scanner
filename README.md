@@ -1,21 +1,76 @@
 # delta-exchange-scanner
 
 [![CI](https://github.com/git-sagarsh/delta-exchange-scanner/actions/workflows/ci.yml/badge.svg)](https://github.com/git-sagarsh/delta-exchange-scanner/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/git-sagarsh/delta-exchange-scanner)](https://github.com/git-sagarsh/delta-exchange-scanner/releases)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-A command-line scanner for crypto perpetual futures on [Delta Exchange India](https://www.delta.exchange/).
-It reads four timeframes per symbol (5m, 15m, 1h, 4h), checks how the trends line up, looks for
-fair value gaps and liquidity sweeps on the entry timeframe, reads the option chain's open interest
-where there is one, and prints one row per symbol.
+A terminal scanner for crypto perpetual futures on [Delta Exchange India](https://www.delta.exchange/).
+One command, one row per contract: which way the 5m, 15m, 1h and 4h trends point, whether there is
+a setup, and where the entry, stop and target would sit.
 
-It uses public market data only. There is no API key, no account and no order placement anywhere in
-the code.
+**No API key, no account, nothing to configure.** It reads public market data and cannot place an
+order.
+
+![A scan of nine perpetuals: signal, context, trend arrows, metrics and trade levels for each](docs/scan.svg)
+
+## What it looks at
+
+- **Four timeframes at once**: trend on 5m, 15m, 1h and 4h, and how they line up.
+- **Fair value gaps and liquidity sweeps** on the entry timeframe, the two smart-money-concepts
+  (SMC / ICT) patterns people usually mark by hand.
+- **Option open interest**: put/call ratio and the strikes holding the most call and put OI, for
+  the underlyings that have a chain (BTC and ETH).
+- **Stretch filters**: z-score and distance from VWAP, so it doesn't flag a move that has already
+  happened.
+- **Replay**: `--time` shows what the scan said at any past moment, using only candles that had
+  closed by then.
+- **JSON output** for scripts, alerts and spreadsheets.
+
+## Quick start
+
+Python 3.10 or newer, on Windows, macOS or Linux.
+
+```bash
+pip install git+https://github.com/git-sagarsh/delta-exchange-scanner.git
+delta-scanner
+```
+
+That's it. The first line needs git installed. If you'd rather have the source to edit:
+
+```bash
+git clone https://github.com/git-sagarsh/delta-exchange-scanner.git
+cd delta-exchange-scanner
+pip install -e .
+```
+
+A scan of the default nine contracts takes about eight seconds.
+
+## Usage
+
+```bash
+delta-scanner                                # scan the built-in watchlist now
+delta-scanner --symbols BTCUSD,ETHUSD        # scan your own list
+delta-scanner --time "2026-11-20 10:00"      # what the scan showed at that moment
+delta-scanner --json > scan.json             # machine-readable
+delta-scanner --no-color | tee scan.txt      # plain text
+python -m delta_scanner                      # same thing, without the installed command
+```
+
+- `--time` is read in `Asia/Kolkata` unless you set `SCANNER_TZ`. A replay runs without the options
+  read, because the exchange does not serve a historical option chain and borrowing today's would
+  be wrong.
+- Symbols are checked against the exchange's live list. A `USDT` spelling is mapped to the `USD`
+  contract Delta India lists, and a name it doesn't list is reported, not guessed.
+- Colour turns itself off when the output is piped or `NO_COLOR` is set.
+
+<details>
+<summary>The same scan as plain text</summary>
 
 ```text
 $ delta-scanner --time "2026-12-18 21:30"
 ============================================================================================================================================
-DELTA SCANNER 1.5.0  |  as of 2026-12-18 21:30 Asia/Kolkata
+DELTA SCANNER 1.5.1  |  as of 2026-12-18 21:30 Asia/Kolkata
 ============================================================================================================================================
 SYMBOL    SIGNAL      CONTEXT     L|M|P|H   Q   | METRICS (Z/V/A/H/P/O)                       | TRADE LEVELS                        | RISK
 --------------------------------------------------------------------------------------------------------------------------------------------
@@ -45,36 +100,71 @@ Sizing (quarter-Kelly on an assumed win rate, capped at 5%):
   SOLUSD    risk 5.0% of capital, entry 56.308
 ```
 
-## Install
+</details>
 
-Python 3.10 or newer.
+### Exit status
+
+| Status | Meaning |
+|---|---|
+| 0 | At least one symbol was scanned. |
+| 1 | Nothing could be scanned: the exchange did not answer, or no name was a listed perpetual. |
+| 2 | Bad arguments. |
+
+## Settings
+
+There is no setup step. No API key, no broker login, no `.env` file. The scanner only calls
+public endpoints, and there is no code in it that could send an order.
+
+Four optional environment variables change how it runs:
+
+| Variable | Default | What it does |
+|---|---|---|
+| `DELTA_BASE_URL` | `https://api.india.delta.exchange` | API host. See [Other exchanges](#other-exchanges). |
+| `SCANNER_TZ` | `Asia/Kolkata` | Time zone for `--time` and the clock in the header. Any IANA name, such as `Europe/London`. |
+| `DELTA_USER_AGENT` | `delta-exchange-scanner/<version>` | Sent with every request. |
+| `NO_COLOR` | unset | Any value turns colour off. |
 
 ```bash
-git clone https://github.com/git-sagarsh/delta-exchange-scanner.git
-cd delta-exchange-scanner
-pip install -e .
+SCANNER_TZ=UTC delta-scanner --time "2026-11-20 04:30"        # bash, zsh
 ```
 
-That gives you a `delta-scanner` command. `python -m delta_scanner` does the same thing.
-
-## Usage
-
-```bash
-delta-scanner                                # scan the built-in watchlist now
-delta-scanner --symbols BTCUSD,ETHUSD        # scan your own list
-delta-scanner --time "2026-11-20 10:00"      # what the scan would have shown at that moment
-delta-scanner --json > scan.json             # machine-readable
-delta-scanner --no-color | tee scan.txt      # plain text
+```powershell
+$env:SCANNER_TZ = "UTC"; delta-scanner --time "2026-11-20 04:30"   # PowerShell
 ```
 
-`--time` is read in `Asia/Kolkata` unless you set `SCANNER_TZ`. An as-of scan uses only candles
-that had closed by that moment, so it cannot peek at later prices. It runs without the options read,
-because the exchange does not serve a historical option chain and borrowing today's would be wrong.
+Behind a corporate proxy, the usual `HTTPS_PROXY` variable is honoured.
 
-Symbols are checked against the exchange's live perpetual list. A `USDT` spelling is mapped to the
-`USD` contract Delta India actually lists, and anything it doesn't list is reported, not guessed.
+The watchlist, the timeframes and every threshold are constants in
+[`delta_scanner/config.py`](delta_scanner/config.py). Edit them in a cloned copy; a config file is
+on the [roadmap](#roadmap).
 
-### From Python
+## Other exchanges
+
+**The scanner works with Delta Exchange only.** It will not read Binance, Bybit, OKX or any other
+exchange, because each one has its own API. Pointing `DELTA_BASE_URL` at one of them gives
+`no data (HTTP 403 ...)` or similar for every symbol and exit status 1.
+
+What does work:
+
+- **Delta Exchange global** (`DELTA_BASE_URL=https://api.delta.exchange`). It lists `USDT`
+  contracts instead of `USD` ones, and several are thinly traded, so expect flat candles and odd
+  readings on the smaller names.
+- **Your own candles.** The rules don't care where data comes from. `analyse()` takes four pandas
+  frames with `open`, `high`, `low`, `close` and `volume` columns, oldest row first, closed candles
+  only:
+
+  ```python
+  from delta_scanner.signals import analyse
+
+  setup = analyse("BTCUSDT", {"ltf": df_5m, "mtf": df_15m, "pri": df_1h, "htf": df_4h})
+  print(setup.signal, setup.quality, setup.entry, setup.stop, setup.target)
+  ```
+
+  Give it at least 20 rows per frame; 300 for the 5m frame matches what the scanner uses.
+
+A built-in Binance source is tracked in [#20](https://github.com/git-sagarsh/delta-exchange-scanner/issues/20).
+
+## From Python
 
 ```python
 from delta_scanner.client import DeltaClient
@@ -86,9 +176,6 @@ for item in scan(DeltaClient(), names=["BTCUSD", "SOLUSD"]):
     elif item.side != "NONE":
         print(item.symbol, item.signal, item.quality, item.entry, item.stop, item.target)
 ```
-
-`delta_scanner.signals.analyse()` is the pure part: give it four candle frames and it returns the
-same `Setup` without touching the network, which is what the tests use.
 
 ## Reading the table
 
@@ -130,14 +217,12 @@ A **liquidity sweep** is separate. If the last 5m candle takes out the low of th
 closes green and leaves a lower wick longer than its body, that is a `SWEEP_BUY` whatever the
 trends say (mirrored for sells).
 
-The **option read** only exists for underlyings with a listed chain (BTC and ETH at the time of
-writing). It scores three things: the put/call open-interest ratio, whether price and positioning
-are building in the same direction, and whether spot is within 1% of the strike holding the most
-put or call open interest.
+The **option read** only exists for underlyings with a listed chain. It scores three things: the
+put/call open-interest ratio, whether price and positioning are building in the same direction,
+and whether spot is within 1% of the strike holding the most put or call open interest.
 
 All of this lives in [`delta_scanner/signals.py`](delta_scanner/signals.py) and
-[`delta_scanner/options.py`](delta_scanner/options.py), and the thresholds are in
-[`delta_scanner/config.py`](delta_scanner/config.py).
+[`delta_scanner/options.py`](delta_scanner/options.py).
 
 ## Does it make money?
 
@@ -155,18 +240,41 @@ where the option open interest sits. Two things in the output deserve extra susp
   from quality 46 upwards, so in practice it says 5% for almost every signal. It is not a position
   sizing recommendation.
 
-## Configuration
+A [built-in backtest](https://github.com/git-sagarsh/delta-exchange-scanner/issues/19),
+so anyone can check this for themselves, is on the roadmap.
 
-| Variable | Default | |
-|---|---|---|
-| `DELTA_BASE_URL` | `https://api.india.delta.exchange` | API host. The global host lists different contracts. |
-| `SCANNER_TZ` | `Asia/Kolkata` | Time zone for `--time` and the header clock. |
-| `DELTA_USER_AGENT` | `delta-exchange-scanner/<version>` | Sent with every request. |
-| `NO_COLOR` | unset | Any value turns colour off. |
+## Troubleshooting
 
-The watchlist, timeframes and thresholds are constants in `delta_scanner/config.py`.
+| You see | What it means |
+|---|---|
+| `no reply from https://... (ConnectionError)` | The exchange could not be reached. Check the connection, any VPN or proxy, and `DELTA_BASE_URL` if you set it. |
+| `not a listed perpetual` | The exchange has no perpetual by that name. Delta India names look like `BTCUSD`. |
+| `no data (HTTP 4xx ...)` | The host answered but refused the request. Usually `DELTA_BASE_URL` points somewhere that isn't Delta. |
+| `SCANNER_TZ is '...', which is not a time zone name` | Use an IANA name such as `Asia/Kolkata` or `UTC`. |
+| `^ v -` instead of arrows | The terminal can't print the arrow characters. Nothing is wrong. |
+| `delta-scanner: command not found` | pip's scripts folder isn't on `PATH`. Run `python -m delta_scanner` instead. |
 
-## Development
+I have only run it from India. If the API answers differently from where you are, please
+[open an issue](https://github.com/git-sagarsh/delta-exchange-scanner/issues/new/choose).
+
+## Roadmap
+
+Open for anyone to pick up. The first three are small and marked
+[good first issue](https://github.com/git-sagarsh/delta-exchange-scanner/labels/good%20first%20issue).
+
+- [`--watch`: rescan every N minutes](https://github.com/git-sagarsh/delta-exchange-scanner/issues/21)
+- [`--csv` output](https://github.com/git-sagarsh/delta-exchange-scanner/issues/22)
+- [`--all`: scan every listed perpetual](https://github.com/git-sagarsh/delta-exchange-scanner/issues/23)
+- [Backtest command](https://github.com/git-sagarsh/delta-exchange-scanner/issues/19)
+- [Candles from other exchanges, Binance first](https://github.com/git-sagarsh/delta-exchange-scanner/issues/20)
+- [Fetch several symbols at once](https://github.com/git-sagarsh/delta-exchange-scanner/issues/18)
+- [Watchlist and thresholds from a config file](https://github.com/git-sagarsh/delta-exchange-scanner/issues/24)
+- [Publish to PyPI](https://github.com/git-sagarsh/delta-exchange-scanner/issues/25)
+
+## Contributing
+
+Pull requests are welcome, small ones especially. [CONTRIBUTING.md](CONTRIBUTING.md) has the
+details; the short version:
 
 ```bash
 pip install -e ".[dev]"
@@ -174,9 +282,10 @@ pytest
 ruff check .
 ```
 
-The tests never touch the network: `tests/fakes.py` stands in for the API. Bug reports and pull
-requests are welcome. If a number in the table looks wrong, the output of `--json` for that symbol
-is the most useful thing to attach.
+The tests never touch the network, so they run anywhere in about a second. Questions and ideas go
+in [Discussions](https://github.com/git-sagarsh/delta-exchange-scanner/discussions).
+
+If the scanner is useful to you, a star helps other Delta traders find it.
 
 ## Disclaimer
 

@@ -1,8 +1,27 @@
 # Changelog
 
-## 1.5.0 - 2026-12-19
+## 1.5.1 - 2026-12-19
 
-First public release.
+### Changed signals
+
+- `RESUME` and `SCALP` need the hourly trend to run against the trade. A flat or unreadable
+  hourly trend used to pass, which produced signals on thinly traded contracts.
+
+### Fixed
+
+- With no connection the scan waited through retries for every symbol and then exited 0. It now
+  stops at the first request that gets no reply, with one line saying so.
+- Exit status is 0 when at least one symbol was scanned, 1 when none was and 2 for bad
+  arguments. It was always 0.
+- A bad `SCANNER_TZ` is a one-line error, not a traceback.
+- `tzdata` is a declared dependency on Windows.
+
+### Added
+
+- CI on Python 3.10 to 3.14, and on macOS.
+- README: settings, other exchanges, troubleshooting and a roadmap.
+
+## 1.5.0 - 2026-12-19
 
 ### Changed signals
 
