@@ -19,6 +19,7 @@ from typing import Optional
 
 from delta_scanner import config
 from delta_scanner import indicators as ind
+from delta_scanner.options import OptionRead
 
 ROLES = ("ltf", "mtf", "pri", "htf")
 
@@ -38,6 +39,7 @@ class Setup:
     hurst: float
     pressure: float
     options: str = "N"      # B+, B, N, S, S-
+    option_read: Optional[OptionRead] = None
     entry: Optional[float] = None
     stop: Optional[float] = None
     target: Optional[float] = None
@@ -194,7 +196,8 @@ def analyse(symbol, frames, option_read=None):
     average_volume = ltf["volume"].rolling(20).mean().iloc[-1]
     setup = Setup(
         symbol=symbol, signal=signal, side=side, context=context, quality=quality, trends=trends,
-        price=price, z_score=z, adx=adx, hurst=hurst, pressure=pressure, options=option_code,
+        price=price, z_score=z, adx=adx, hurst=hurst, pressure=pressure,
+        options=option_code, option_read=option_read,
         rel_volume=float(ltf["volume"].iloc[-1] / average_volume) if average_volume > 0 else 0.0,
     )
     levels = trade_levels(price, ind.atr(ltf), side)

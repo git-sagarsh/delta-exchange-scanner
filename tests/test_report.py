@@ -96,3 +96,11 @@ def test_footer_with_nothing_to_show():
 def test_note_for_a_skipped_symbol():
     (line,) = render(False, ("note", "FOOUSD", "not listed on Delta India"))
     assert line == "FOOUSD    not listed on Delta India"
+
+
+def test_arrows_fall_back_to_ascii_on_a_legacy_code_page():
+    raw = io.BytesIO()
+    out = io.TextIOWrapper(raw, encoding="cp1252")
+    report.Console(color=False, out=out).row(setup())
+    out.flush()
+    assert b" ^ ^ ^ v " in raw.getvalue()

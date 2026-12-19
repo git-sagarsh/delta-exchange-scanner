@@ -19,6 +19,7 @@ _COLUMNS = (
 )
 _BARRED = 3
 _ARROWS = {1: ("▲", "green"), -1: ("▼", "red"), 0: ("▬", "dim")}
+_PLAIN_ARROWS = {1: ("^", "green"), -1: ("v", "red"), 0: ("-", "dim")}
 _SHORT = {"IMPULSE": "IMP", "INTRADAY": "DAY", "RESUME": "RES"}
 
 HIGH_QUALITY = 75
@@ -63,6 +64,15 @@ class Console:
         self.color = color
         self.out = out or sys.stdout
         self.width = sum(w for _, w in _COLUMNS) + len(_COLUMNS) - 1 + 2 * _BARRED
+        self.arrows = _ARROWS if self._can_print("▲▼▬") else _PLAIN_ARROWS
+
+    def _can_print(self, text):
+        # A Windows console on a legacy code page cannot encode the arrow glyphs.
+        try:
+            text.encode(getattr(self.out, "encoding", None) or "utf-8")
+        except (UnicodeEncodeError, LookupError):
+            return False
+        return True
 
     def paint(self, text, *styles):
         if not self.color or not styles:
@@ -99,7 +109,7 @@ class Console:
         else:
             context = setup.context
 
-        arrows = " " + " ".join(self.paint(*_ARROWS[t]) for t in setup.trends)
+        arrows = " " + " ".join(self.paint(*self.arrows[t]) for t in setup.trends)
         self.line(self._join([
             setup.symbol, self.paint(signal, signal_style), context, arrows, str(setup.quality),
             self._metrics(setup), levels_text(setup), risk_text(setup),

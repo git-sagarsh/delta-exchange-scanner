@@ -1,4 +1,5 @@
 """The whole scan from the command line, run against a fake Delta API."""
+import json
 from datetime import datetime, timezone
 
 import pytest
@@ -97,3 +98,43 @@ def test_a_malformed_time_is_a_usage_error(capsys):
         cli.main(["--time", "yesterday"])
     assert exit_info.value.code == 2
     assert "YYYY-MM-DD HH:MM" in capsys.readouterr().err
+
+
+def test_symbols_option_replaces_the_watchlist(monkeypatch, capsys):
+    session, out = run_scan(monkeypatch, capsys, ["--symbols", "xrpusd, BTCUSD"])
+    assert [p["symbol"] for p in session.params_for(CANDLES)][::4] == ["XRPUSD", "BTCUSD"]
+    assert "FOOUSD" not in out
+
+
+def test_json_output(monkeypatch, capsys):
+    _, out = run_scan(monkeypatch, capsys, ["--json"])
+    data = json.loads(out)
+
+    assert data["as_of"] is None
+    assert data["skipped"] == [{"symbol": "FOOUSD", "reason": "not listed on Delta India"}]
+    assert [s["symbol"] for s in data["setups"]] == ["BTCUSD", "XRPUSD"]
+    btc = data["setups"][0]
+    assert set(btc["trends"]) == {"ltf", "mtf", "pri", "htf"}
+    assert btc["option_read"]["call_wall"] == 72000.0
+    assert data["setups"][1]["option_read"] is None          # no XRP chain in the fake
+
+
+def test_version(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["--version"])
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out.startswith("delta-scanner ")
+
+
+def test_colour_is_off_when_asked_or_when_not_a_terminal(monkeypatch):
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True, raising=False)
+    assert cli._use_color(cli.parse_args([]))
+    assert not cli._use_color(cli.parse_args(["--no-color"]))
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert not cli._use_color(cli.parse_args([]))
+
+    monkeypatch.delenv("NO_COLOR")
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: False, raising=False)
+    assert not cli._use_color(cli.parse_args([]))
