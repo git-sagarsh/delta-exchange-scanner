@@ -1,0 +1,33 @@
+name: Bug report
+description: The scanner crashed or printed something wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: Exactly what you ran. Adding `--time` makes a scan reproducible.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: saw
+    attributes:
+      label: What happened
+      description: The output or the error. For a wrong number or signal, the `--json` output for that symbol is the most useful thing.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `delta-scanner --version`, plus your Python version and OS.
+    validations:
+      required: true
