@@ -1,10 +1,11 @@
-"""The whole scan, run against a fake Delta API."""
-import sys
+"""The whole scan from the command line, run against a fake Delta API."""
 from datetime import datetime, timezone
+
+import pytest
 
 from delta_scanner import cli, config, market
 from delta_scanner.client import DeltaClient
-from tests.fakes import FakeSession, ok, option_tickers, rising_candles
+from tests.fakes import FakeReply, FakeSession, ok, option_tickers, rising_candles
 
 CANDLES = "/v2/history/candles"
 TICKERS = "/v2/tickers"
@@ -34,20 +35,19 @@ def tickers(params):
     return ok(option_tickers())
 
 
-def run_scan(monkeypatch, capsys, argv=(), candles=rising):
-    session = FakeSession({CANDLES: candles, TICKERS: tickers})
+def run_scan(monkeypatch, capsys, argv=(), candles=rising, chain=tickers):
+    session = FakeSession({CANDLES: candles, TICKERS: chain})
     monkeypatch.setattr(cli, "DeltaClient", lambda: DeltaClient(session=session, backoff=0))
     monkeypatch.setattr(config, "WATCHLIST", ["BTCUSD", "XRPUSDT", "FOOUSD"])
-    monkeypatch.setattr(sys, "argv", ["delta-scanner", *argv])
-    cli.main()
+    assert cli.main(list(argv)) == 0
     return session, capsys.readouterr().out
 
 
 def test_live_scan_resolves_names_and_reads_the_option_chain(monkeypatch, capsys):
     session, out = run_scan(monkeypatch, capsys)
 
-    assert "FOOUSD" in out and "not listed on Delta India" in out
-    assert "Error" not in out and "No Data" not in out
+    assert "FOOUSD    not listed on Delta India" in out
+    assert "no data" not in out
     assert {p["symbol"] for p in session.params_for(CANDLES)} == {"BTCUSD", "XRPUSD"}
     # one chain call covers every symbol
     chain_calls = [p for p in session.params_for(TICKERS) if p["contract_types"] != "perpetual_futures"]
@@ -57,7 +57,7 @@ def test_live_scan_resolves_names_and_reads_the_option_chain(monkeypatch, capsys
 def test_as_of_run_stops_at_the_given_time_and_skips_options(monkeypatch, capsys):
     session, out = run_scan(monkeypatch, capsys, ["--time", "2026-11-20 10:00"])
 
-    assert "BACKTEST" in out and "Asia/Kolkata" in out and "Error" not in out
+    assert "as of 2026-11-20 10:00 Asia/Kolkata" in out
     assert all(p["contract_types"] == "perpetual_futures" for p in session.params_for(TICKERS))
     # 10:00 IST is 04:30 UTC
     expected = int(datetime(2026, 11, 20, 4, 30, tzinfo=timezone.utc).timestamp())
@@ -66,9 +66,8 @@ def test_as_of_run_stops_at_the_given_time_and_skips_options(monkeypatch, capsys
 
 def test_flat_candles_give_a_row_without_levels(monkeypatch, capsys):
     _, out = run_scan(monkeypatch, capsys, ["--time", "2026-11-20 10:00"], candles=flat)
-
-    assert "Error" not in out and "division" not in out
-    assert "BTCUSD" in out and "E:" not in out
+    btc = next(line for line in out.splitlines() if line.startswith("BTCUSD"))
+    assert "E:" not in btc and btc.rstrip().endswith("| -")
 
 
 def test_a_symbol_whose_candles_fail_is_skipped_not_fatal(monkeypatch, capsys):
@@ -78,5 +77,23 @@ def test_a_symbol_whose_candles_fail_is_skipped_not_fatal(monkeypatch, capsys):
         return rising(params)
 
     _, out = run_scan(monkeypatch, capsys, candles=btc_only)
-    assert "XRPUSD" in out and "No Data" in out and "unavailable" in out
-    assert "Error" not in out
+    assert "XRPUSD    no data" in out and "unavailable" in out
+    assert any(line.startswith("BTCUSD") and "Z:" in line for line in out.splitlines())
+
+
+def test_scan_carries_on_without_the_option_chain(monkeypatch, capsys, caplog):
+    def no_chain(params):
+        if params.get("contract_types") == "perpetual_futures":
+            return tickers(params)
+        return FakeReply({}, status=404)
+
+    _, out = run_scan(monkeypatch, capsys, chain=no_chain)
+    assert "option chain" in caplog.text
+    assert any(line.startswith("BTCUSD") and "O:N" in line for line in out.splitlines())
+
+
+def test_a_malformed_time_is_a_usage_error(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["--time", "yesterday"])
+    assert exit_info.value.code == 2
+    assert "YYYY-MM-DD HH:MM" in capsys.readouterr().err
