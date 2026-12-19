@@ -4,11 +4,7 @@ from zoneinfo import ZoneInfo
 from delta_scanner import config
 from delta_scanner.market import DeltaDataFetcher, base_asset, resolve_symbol
 from delta_scanner.options import DeltaOptionsAnalyzer
-from delta_scanner.indicators import (
-    calculate_hurst, calculate_z_score, calculate_adx, calculate_atr,
-    calculate_candle_pressure, detect_fair_value_gaps, detect_liquidity_sweep,
-    calculate_vwap_metrics, check_ohl_drive
-)
+from delta_scanner import indicators as ind
 from delta_scanner.console import Colors, ConsoleUI
 
 
@@ -156,26 +152,23 @@ def main():
             align_str = f" {raw_arrows}"
 
             price = d_ltf['close'].iloc[-1]
-            hurst = calculate_hurst(d_ltf['close'])
-            z_score = calculate_z_score(d_ltf, period=20)
-            adx = calculate_adx(d_ltf)
-            atr = calculate_atr(d_ltf)
-            pressure = calculate_candle_pressure(d_ltf)
+            hurst = ind.hurst(d_ltf['close'])
+            z_score = ind.z_score(d_ltf)
+            adx = ind.adx(d_ltf)
+            atr = ind.atr(d_ltf)
+            pressure = ind.candle_pressure(d_ltf)
 
-            fvg_data = detect_fair_value_gaps(d_ltf)
-            sweep_data = detect_liquidity_sweep(d_ltf)
-            drive_type = check_ohl_drive(d_ltf.iloc[-1])
-            vwap_data = calculate_vwap_metrics(d_pri)
+            gap = ind.fair_value_gap(d_ltf)
+            sweep = ind.liquidity_sweep(d_ltf)
+            drive = ind.open_drive(d_ltf)
+            stretched = abs(ind.vwap_distance_pct(d_pri)) > config.VWAP_EXTREME_PCT
 
             avg_vol = d_ltf['volume'].rolling(20).mean().iloc[-1]
             rvol = d_ltf['volume'].iloc[-1] / avg_vol if avg_vol > 0 else 0
 
             # 4. Logic & Signals
-            context = {'fvg': False, 'sweep': False, 'drive': False, 'vwap_valid': True}
+            context = {'fvg': False, 'sweep': False, 'drive': False, 'vwap_valid': not stretched}
             ctx_label = "WAIT"
-
-            if vwap_data['zone'] == 'EXTREME_PREMIUM': context['vwap_valid'] = False
-            if vwap_data['zone'] == 'EXTREME_DISCOUNT': context['vwap_valid'] = False
 
             signal = "NEUTRAL"
             sig_type = "NONE"
@@ -194,13 +187,12 @@ def main():
                 direction = t_ltf
                 z_cap = 2.5 if bias == "IMPULSE" else (2.0 if bias == "RESUME" else 1.5)
 
-                has_fvg = (direction == 1 and fvg_data['type'] == 'BULLISH') or \
-                          (direction == -1 and fvg_data['type'] == 'BEARISH')
+                has_fvg = gap != 0 and gap == direction
 
                 if has_fvg:
                     context['fvg'] = True
                     ctx_label = "FVG_TEST"
-                if drive_type != "NONE":
+                if drive != 0:
                     context['drive'] = True
                     ctx_label = "OHL_DRIVE"
 
@@ -223,10 +215,10 @@ def main():
                 elif not opt_valid:
                     ctx_label = "OPT_DIV"
 
-            if sweep_data['has_sweep']:
+            if sweep != 0:
                 context['sweep'] = True
                 ctx_label = "LIQ_GRAB"
-                signal = "SWEEP_BUY" if sweep_data['type'] == 'BULLISH_SWEEP' else "SWEEP_SELL"
+                signal = "SWEEP_BUY" if sweep == 1 else "SWEEP_SELL"
                 sig_type = "BUY" if "BUY" in signal else "SELL"
 
             # 5. Quality & Trade Params

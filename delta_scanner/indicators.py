@@ -1,256 +1,175 @@
+"""Indicators read off a candle frame.
+
+Every function takes a frame with open/high/low/close/volume columns, oldest row first.
+When there are too few candles to say anything they return a neutral value (0, or 0.5
+for the two that live on a 0..1 scale) rather than raising.
+
+Pattern detectors return a direction: +1 bullish, -1 bearish, 0 nothing.
 """
-Institutional Technical Indicators
-Integrates: Robust Math (ADX/Hurst), Institutional Footprints (FVG/Sweeps), and Volatility Metrics.
-"""
-import pandas as pd
 import numpy as np
-from typing import Dict
+import pandas as pd
 
 from delta_scanner import config
 
+_HURST_WINDOW = 150
+_HURST_LAGS = (10, 20, 40, 80)
 
-# =============================================================================
-# ROBUST BASIC INDICATORS (Math Stabilized)
-# =============================================================================
 
-def calculate_hurst(series: pd.Series) -> float:
-    """Hurst exponent by rescaled range, clamped to [0, 1]. 0.5 when it cannot be estimated."""
-    series = series.dropna()
-    if len(series) < 30:
+def _rescaled_range(returns: np.ndarray) -> float:
+    spread = np.std(returns)
+    if spread == 0:
+        return 0.0
+    walk = np.cumsum(returns - np.mean(returns))
+    return (walk.max() - walk.min()) / spread
+
+
+def hurst(close: pd.Series) -> float:
+    """Hurst exponent by rescaled range over the last 150 closes, clamped to 0..1.
+
+    Above 0.5 the series has been trending, below it mean-reverting. Returns 0.5 when
+    there is too little data or no movement to measure.
+    """
+    prices = close.dropna().to_numpy(dtype=float)[-_HURST_WINDOW:]
+    if len(prices) < 30 or np.std(prices) < 1e-6 or (prices <= 0).any():
         return 0.5
 
-    window_size = min(len(series), 150)
-    data = series.iloc[-window_size:].values
-
-    try:
-        if np.std(data) < 1e-6:
-            return 0.5
-
-        returns = np.diff(np.log(data))
-        if len(returns) < 20:
-            return 0.5
-
-        def get_rs(array):
-            mean_adj = array - np.mean(array)
-            cum_dev = np.cumsum(mean_adj)
-            r = np.max(cum_dev) - np.min(cum_dev)
-            s = np.std(array)
-            return r / s if s != 0 else 0
-
-        lags = [10, 20, 40, 80]
-        lags = [l for l in lags if l < len(returns)]
-        rs_values = []
-        for lag in lags:
-            val = np.mean([get_rs(returns[i:i + lag]) for i in range(0, len(returns) - lag + 1, lag)])
-            if val > 0:
-                rs_values.append(val)
-
-        if len(rs_values) < 2:
-            return 0.5
-
-        H = np.polyfit(np.log(lags[:len(rs_values)]), np.log(rs_values), 1)[0]
-        return round(max(0.0, min(1.0, float(H))), 3)
-
-    except Exception:
+    returns = np.diff(np.log(prices))
+    points = []
+    for lag in _HURST_LAGS:
+        if lag >= len(returns):
+            break
+        chunks = [returns[i:i + lag] for i in range(0, len(returns) - lag + 1, lag)]
+        rs = np.mean([_rescaled_range(chunk) for chunk in chunks])
+        if rs > 0:
+            points.append((lag, rs))
+    if len(points) < 2:
         return 0.5
 
+    lags, rs = zip(*points)
+    slope = np.polyfit(np.log(lags), np.log(rs), 1)[0]
+    return round(max(0.0, min(1.0, float(slope))), 3)
 
-def calculate_z_score(df: pd.DataFrame, period: int = 20) -> float:
-    if len(df) < period: return 0.0
-    try:
-        close = df['close']
-        mean = close.rolling(period).mean().iloc[-1]
-        std = close.rolling(period).std().iloc[-1]
-        return (close.iloc[-1] - mean) / std if std > 0 else 0.0
-    except Exception:
+
+def z_score(df: pd.DataFrame, period: int = 20) -> float:
+    """Distance of the last close from its rolling mean, in standard deviations."""
+    if len(df) < period:
+        return 0.0
+    close = df["close"]
+    mean = close.rolling(period).mean().iloc[-1]
+    std = close.rolling(period).std().iloc[-1]
+    return float((close.iloc[-1] - mean) / std) if std > 0 else 0.0
+
+
+def _true_range(df: pd.DataFrame) -> pd.Series:
+    prev_close = df["close"].shift()
+    ranges = [df["high"] - df["low"], (df["high"] - prev_close).abs(), (df["low"] - prev_close).abs()]
+    return pd.concat(ranges, axis=1).max(axis=1)
+
+
+def atr(df: pd.DataFrame, period: int = 14) -> float:
+    """Average true range: a plain mean of the last `period` true ranges."""
+    if len(df) < period + 1:
+        return 0.0
+    value = float(_true_range(df).rolling(period).mean().iloc[-1])
+    return value if np.isfinite(value) else 0.0
+
+
+def adx(df: pd.DataFrame, period: int = 14) -> float:
+    """Wilder's ADX. Above roughly 25 the move has direction; below it the market is chopping."""
+    if len(df) < period + 5:
         return 0.0
 
+    up = df["high"].diff()
+    down = df["low"].shift() - df["low"]
+    plus_dm = pd.Series(np.where((up > down) & (up > 0), up, 0.0), index=df.index)
+    minus_dm = pd.Series(np.where((down > up) & (down > 0), down, 0.0), index=df.index)
 
-def calculate_atr(df: pd.DataFrame, period: int = 14) -> float:
-    if len(df) < period + 1: return 0.0
-    try:
-        high = df['high']
-        low = df['low']
-        close = df['close']
-        tr1 = high - low
-        tr2 = (high - close.shift()).abs()
-        tr3 = (low - close.shift()).abs()
-        tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
-        atr = tr.rolling(period).mean().iloc[-1]
-        return float(atr)
-    except Exception:
-        return 0.0
+    # Wilder's smoothing is an EMA with alpha = 1 / period.
+    def smooth(series):
+        return series.ewm(alpha=1 / period, adjust=False).mean()
+
+    tr = smooth(_true_range(df))
+    plus_di = 100 * (smooth(plus_dm) / (tr + 1e-9))
+    minus_di = 100 * (smooth(minus_dm) / (tr + 1e-9))
+    dx = 100 * (plus_di - minus_di).abs() / (plus_di + minus_di + 1e-9)
+    value = float(smooth(dx).iloc[-1])
+    return value if np.isfinite(value) else 0.0
 
 
-def calculate_candle_pressure(df: pd.DataFrame) -> float:
-    """
-    Returns Candle Pressure (0.0 to 1.0)
-    1.0 = Close is at High (Bullish)
-    0.0 = Close is at Low (Bearish)
-    """
-    if df.empty: return 0.5
-    try:
-        row = df.iloc[-1]
-        high, low, close = row['high'], row['low'], row['close']
-        rng = high - low
-        if rng == 0: return 0.5
-        return (close - low) / rng
-    except:
+def candle_pressure(df: pd.DataFrame) -> float:
+    """Where the last candle closed inside its own range: 1.0 at the high, 0.0 at the low."""
+    if df.empty:
         return 0.5
+    last = df.iloc[-1]
+    span = last["high"] - last["low"]
+    if not span > 0:
+        return 0.5
+    return float((last["close"] - last["low"]) / span)
 
 
-def calculate_adx(df: pd.DataFrame, period: int = 14) -> float:
+def open_drive(df: pd.DataFrame) -> int:
+    """Last candle opened on its low (+1) or on its high (-1), within 0.05% of price."""
+    if df.empty:
+        return 0
+    last = df.iloc[-1]
+    tolerance = last["open"] * 0.0005
+    if abs(last["open"] - last["low"]) <= tolerance:
+        return 1
+    if abs(last["open"] - last["high"]) <= tolerance:
+        return -1
+    return 0
+
+
+def vwap_distance_pct(df: pd.DataFrame) -> float:
+    """Percent distance of the last close from the volume-weighted price of the whole frame.
+
+    This is anchored to the start of the frame, not to the session open, so on 100 hourly
+    candles it is roughly a four-day VWAP.
     """
-    Wilder's ADX Implementation (EWM) to fix A:0 issue.
-    """
-    if len(df) < period + 5: return 0.0
-    try:
-        high = df['high']
-        low = df['low']
-        close = df['close']
-
-        # 1. TR and DM
-        tr1 = high - low
-        tr2 = (high - close.shift()).abs()
-        tr3 = (low - close.shift()).abs()
-        tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
-
-        up = high.diff()
-        down = low.shift() - low
-
-        plus_dm = np.where((up > down) & (up > 0), up, 0.0)
-        minus_dm = np.where((down > up) & (down > 0), down, 0.0)
-
-        plus_dm = pd.Series(plus_dm, index=df.index)
-        minus_dm = pd.Series(minus_dm, index=df.index)
-
-        # 2. Smooth using Wilder's Method (alpha = 1/period)
-        tr_smooth = tr.ewm(alpha=1 / period, adjust=False).mean()
-        plus_smooth = plus_dm.ewm(alpha=1 / period, adjust=False).mean()
-        minus_smooth = minus_dm.ewm(alpha=1 / period, adjust=False).mean()
-
-        # 3. DI+ and DI- (Add epsilon to avoid div by zero)
-        plus_di = 100 * (plus_smooth / (tr_smooth + 1e-9))
-        minus_di = 100 * (minus_smooth / (tr_smooth + 1e-9))
-
-        # 4. DX and ADX
-        dx = 100 * abs(plus_di - minus_di) / (plus_di + minus_di + 1e-9)
-        adx = dx.ewm(alpha=1 / period, adjust=False).mean().iloc[-1]
-
-        return float(adx)
-    except Exception:
+    volume = df["volume"]
+    if df.empty or volume.sum() == 0:
         return 0.0
+    typical = (df["high"] + df["low"] + df["close"]) / 3
+    vwap = (typical * volume).cumsum().iloc[-1] / volume.cumsum().iloc[-1]
+    return float((df["close"].iloc[-1] - vwap) / vwap * 100)
 
 
-# =============================================================================
-# INSTITUTIONAL FOOTPRINT LOGIC
-# =============================================================================
+def fair_value_gap(df: pd.DataFrame) -> int:
+    """Gap left by the last three candles.
 
-def check_ohl_drive(candle: pd.Series) -> str:
+    Bullish when the newest low clears the high from two candles back, bearish when the
+    newest high sits under that candle's low. Gaps under FVG_MIN_GAP_PCT don't count.
     """
-    Checks for Open=High or Open=Low (Institutional Aggression).
+    if len(df) < 5:
+        return 0
+    first, last = df.iloc[-3], df.iloc[-1]
+    if last["low"] > first["high"]:
+        gap = (last["low"] - first["high"]) / first["high"] * 100
+        if gap >= config.FVG_MIN_GAP_PCT:
+            return 1
+    if last["high"] < first["low"]:
+        gap = (first["low"] - last["high"]) / first["low"] * 100
+        if gap >= config.FVG_MIN_GAP_PCT:
+            return -1
+    return 0
+
+
+def liquidity_sweep(df: pd.DataFrame) -> int:
+    """Stop run on the last candle.
+
+    Bullish: it traded under the lowest low of the nine candles before it, closed green,
+    and the lower wick is longer than the body. Bearish is the mirror image.
     """
-    try:
-        # Tolerance: 0.05% of price
-        threshold = candle['open'] * 0.0005
-        if abs(candle['open'] - candle['low']) <= threshold:
-            return "BULLISH_DRIVE"
-        elif abs(candle['open'] - candle['high']) <= threshold:
-            return "BEARISH_DRIVE"
-        return "NONE"
-    except:
-        return "NONE"
+    if len(df) < 10:
+        return 0
+    last = df.iloc[-1]
+    body = abs(last["close"] - last["open"])
+    prior = df.iloc[-10:-1]
 
-
-def calculate_vwap_metrics(df: pd.DataFrame) -> Dict:
-    """
-    Calculates Intraday VWAP and distance from price.
-    """
-    try:
-        if 'volume' not in df.columns or df['volume'].sum() == 0:
-            return {'vwap': 0, 'distance_pct': 0, 'zone': 'FAIR_VALUE'}
-
-        tp = (df['high'] + df['low'] + df['close']) / 3
-        # Simple VWAP (Rolling 24h approximation since we fetch limited candles)
-        # For true intraday VWAP, you'd reset at 00:00 UTC, but this is a rolling approx for context
-        vwap = (tp * df['volume']).cumsum() / df['volume'].cumsum()
-        current_vwap = vwap.iloc[-1]
-
-        dist = ((df['close'].iloc[-1] - current_vwap) / current_vwap) * 100
-
-        zone = 'FAIR_VALUE'
-        if dist > config.VWAP_EXTREME_PCT:
-            zone = 'EXTREME_PREMIUM'
-        elif dist < -config.VWAP_EXTREME_PCT:
-            zone = 'EXTREME_DISCOUNT'
-
-        return {'vwap': round(current_vwap, 2), 'distance_pct': round(dist, 2), 'zone': zone}
-    except Exception:
-        return {'vwap': 0, 'distance_pct': 0, 'zone': 'FAIR_VALUE'}
-
-
-def detect_fair_value_gaps(df: pd.DataFrame) -> Dict:
-    """
-    Detects strict Fair Value Gaps (FVG) in the last 3 candles.
-    """
-    if len(df) < 5: return {'has_fvg': False, 'type': 'NONE', 'quality': 'WEAK'}
-    try:
-        # Candle 1 (p), Candle 2 (m), Candle 3 (n - current)
-        # We actually look for FVG formed by the *previous* completed sequence usually,
-        # but here we check if we are *inside* or retesting an FVG formed by [-3, -2, -1]
-
-        # Checking gap between Candle -3 and Candle -1
-        p, n = df.iloc[-3], df.iloc[-1]
-
-        # Bullish FVG (Gap between Candle 1 High and Candle 3 Low)
-        # Condition: Candle 3 Low > Candle 1 High
-        if n['low'] > p['high']:
-            gap_size = ((n['low'] - p['high']) / p['high']) * 100
-            if gap_size >= config.FVG_MIN_GAP_PCT:
-                return {'has_fvg': True, 'type': 'BULLISH', 'quality': 'STRONG' if gap_size > 0.8 else 'MODERATE'}
-
-        # Bearish FVG (Gap between Candle 1 Low and Candle 3 High)
-        # Condition: Candle 3 High < Candle 1 Low
-        if n['high'] < p['low']:
-            gap_size = ((p['low'] - n['high']) / p['low']) * 100
-            if gap_size >= config.FVG_MIN_GAP_PCT:
-                return {'has_fvg': True, 'type': 'BEARISH', 'quality': 'STRONG' if gap_size > 0.8 else 'MODERATE'}
-
-        return {'has_fvg': False, 'type': 'NONE', 'quality': 'WEAK'}
-    except Exception:
-        return {'has_fvg': False, 'type': 'NONE', 'quality': 'WEAK'}
-
-
-def detect_liquidity_sweep(df: pd.DataFrame) -> Dict:
-    """
-    Detects Stop Hunts (Liquidity Sweeps) at recent lows/highs.
-    """
-    if len(df) < 10: return {'has_sweep': False, 'type': 'NONE', 'reversal_strength': 0}
-    try:
-        curr = df.iloc[-1]
-
-        # 1. Bullish Sweep (Turtle Soup)
-        # Logic: Price dipped below recent low (last 6 candles) but closed Bullish
-        lookback_l = df['low'].iloc[-10:-1].min()  # Expanded lookback
-
-        if curr['low'] < lookback_l and curr['close'] > curr['open']:
-            # Wick strength check
-            body = abs(curr['close'] - curr['open'])
-            wick = curr['open'] - curr['low']
-            if wick > body:  # Significant rejection
-                return {'has_sweep': True, 'type': 'BULLISH_SWEEP', 'reversal_strength': wick / body}
-
-        # 2. Bearish Sweep
-        # Logic: Price spiked above recent high but closed Bearish
-        lookback_h = df['high'].iloc[-10:-1].max()
-
-        if curr['high'] > lookback_h and curr['close'] < curr['open']:
-            body = abs(curr['close'] - curr['open'])
-            wick = curr['high'] - curr['open']
-            if wick > body:
-                return {'has_sweep': True, 'type': 'BEARISH_SWEEP', 'reversal_strength': wick / body}
-
-        return {'has_sweep': False, 'type': 'NONE', 'reversal_strength': 0}
-    except Exception:
-        return {'has_sweep': False, 'type': 'NONE', 'reversal_strength': 0}
-
+    if last["low"] < prior["low"].min() and last["close"] > last["open"]:
+        if last["open"] - last["low"] > body:
+            return 1
+    if last["high"] > prior["high"].max() and last["close"] < last["open"]:
+        if last["high"] - last["open"] > body:
+            return -1
+    return 0
